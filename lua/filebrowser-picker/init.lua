@@ -207,6 +207,10 @@ function M.file_browser(opts)
     title = roots.title_for(state.idx, state.roots, initial_cwd),
     opts = opts, -- Store the options for actions to access
 
+    -- Disable Snacks history - we use our own custom history system
+    -- This prevents duplicate history files in ~/.local/share/nvim/snacks/
+    id = false,
+
     finder = finder.create_finder(opts, state),
     format = finder.create_format_function(opts),
 

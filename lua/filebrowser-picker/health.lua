@@ -120,14 +120,16 @@ local function check_history(cfg)
   local history_file = cfg.history_file or config.defaults.history_file
   local dir = vim.fn.fnamemodify(history_file, ":h")
   if vim.fn.isdirectory(dir) == 1 then
-    if vim.fn.filewritable(dir) == 1 then
+    -- filewritable returns 2 for writable directories, not 1
+    if vim.fn.filewritable(dir) == 2 then
       ok("History directory writable: " .. dir)
     else
       warn("History directory exists but is not writable: " .. dir)
     end
   else
     local parent = vim.fn.fnamemodify(dir, ":h")
-    if vim.fn.filewritable(parent) == 1 then
+    -- filewritable returns 2 for writable directories
+    if vim.fn.filewritable(parent) == 2 then
       warn("History directory missing; will be created on demand: " .. dir)
     else
       error("Cannot create history directory (parent not writable): " .. dir)

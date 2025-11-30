@@ -33,7 +33,7 @@ local util = require "filebrowser-picker.util"
 ---@field use_trash? boolean Use trash when deleting files (requires trash-cli or similar) (default: true)
 ---@field confirm_rm? "always"|"multi"|"never" When to confirm deletions (default: "always")
 ---@field resume_last? boolean Resume at last visited directory (default: false)
----@field history_file? string Path to history file (default: stdpath("data")/filebrowser-picker/history)
+---@field history_file? string Path to custom history file for directories and roots (default: stdpath("data")/filebrowser-picker/history). Note: Snacks' search pattern history is disabled in favor of this custom history system.
 ---@field performance? table Performance optimization options
 ---@field performance.ui_optimizations? boolean Enable UI performance optimizations (icon caching, formatting) (default: false)
 ---@field performance.refresh_batching? boolean Enable refresh batching for file finder mode (default: false)

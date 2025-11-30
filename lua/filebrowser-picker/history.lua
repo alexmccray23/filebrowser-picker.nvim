@@ -12,13 +12,24 @@ local DEFAULT_MAX_ENTRIES = 50
 ---@return boolean success
 local function ensure_history_dir(history_file)
   local dir = vim.fn.fnamemodify(history_file, ":h")
-  if vim.fn.isdirectory(dir) == 0 then
-    local ok, err = pcall(vim.fn.mkdir, dir, "p")
-    if not ok then
-      vim.notify("filebrowser-picker: Failed to create history directory: " .. (err or "unknown error"), vim.log.levels.ERROR)
+
+  -- Check if directory already exists
+  if vim.fn.isdirectory(dir) == 1 then
+    -- Verify it's writable (filewritable returns 2 for writable directories)
+    if vim.fn.filewritable(dir) ~= 2 then
+      vim.notify(string.format("filebrowser-picker: History directory exists but is not writable: %s", dir), vim.log.levels.ERROR)
       return false
     end
+    return true
   end
+
+  -- Try to create directory with parents
+  local ok, result = pcall(vim.fn.mkdir, dir, "p")
+  if not ok or result == 0 then
+    vim.notify(string.format("filebrowser-picker: Failed to create history directory: %s", dir), vim.log.levels.ERROR)
+    return false
+  end
+
   return true
 end
 
