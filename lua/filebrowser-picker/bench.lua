@@ -140,7 +140,7 @@ function M._display_results(path, results)
   local fastest = sorted_scanners[1]
   if fastest and fastest.result.available and not fastest.result.timeout then
     table.insert(lines, "💡 Fastest: " .. fastest.name .. " scanner (" .. fastest.result.files_per_second .. " files/sec)")
-    
+
     -- Show balanced perspective
     if fastest.name == "uv" then
       table.insert(lines, "   Note: fd/rg offer additional features like advanced gitignore patterns and exclude options")

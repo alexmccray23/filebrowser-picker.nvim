@@ -107,10 +107,10 @@ end)
 add("config set/get_value support dot notation", function()
   config.setup()
   config.set("performance.refresh_rate_ms", 33)
-  eq(config.get_value("performance.refresh_rate_ms"), 33)
+  eq(config.get_value "performance.refresh_rate_ms", 33)
   config.set("performance.batch.enabled", true)
-  eq(config.get_value("performance.batch.enabled"), true)
-  eq(config.get_value("performance.missing.key"), nil)
+  eq(config.get_value "performance.batch.enabled", true)
+  eq(config.get_value "performance.missing.key", nil)
   config.setup()
 end)
 
@@ -181,15 +181,15 @@ end)
 add("util.format_timestamp switches format based on age", function()
   eq(util.format_timestamp(0, "%Y"), os.date("%Y", 0))
   local recent = util.format_timestamp(os.time() - 5 * 24 * 3600)
-  ok(recent:match("%d%d:%d%d"), "recent timestamp should include time")
+  ok(recent:match "%d%d:%d%d", "recent timestamp should include time")
   local old = util.format_timestamp(os.time() - 200 * 24 * 3600)
-  ok(old:match("%d%d%d%d$"), "old timestamp should end with year")
+  ok(old:match "%d%d%d%d$", "old timestamp should end with year")
 end)
 
 add("util.safe_dirname trims last path segment", function()
-  eq(util.safe_dirname("/a/b/c"), "/a/b")
-  eq(util.safe_dirname("/single"), "/")
-  eq(util.safe_dirname("/"), "/")
+  eq(util.safe_dirname "/a/b/c", "/a/b")
+  eq(util.safe_dirname "/single", "/")
+  eq(util.safe_dirname "/", "/")
 end)
 
 add("util.sort_items prioritizes directories and respects sort options", function()
@@ -289,7 +289,10 @@ add("file_browser configures multi-root picker state", function()
     local captured_pick, captured_finder_opts, captured_state, captured_history_roots
 
     local overrides = {
-      { package.loaded, "snacks", {
+      {
+        package.loaded,
+        "snacks",
+        {
           picker = {
             pick = function(opts)
               captured_pick = opts
@@ -298,21 +301,35 @@ add("file_browser configures multi-root picker state", function()
           },
         },
       },
-      { finder, "create_finder", function(opts, state)
+      {
+        finder,
+        "create_finder",
+        function(opts, state)
           captured_finder_opts = vim.deepcopy(opts)
           captured_state = { roots = vim.deepcopy(state.roots), idx = state.idx }
-          return function() return {} end
+          return function()
+            return {}
+          end
         end,
       },
-      { finder, "create_format_function", function()
+      {
+        finder,
+        "create_format_function",
+        function()
           return function() end
         end,
       },
-      { finder, "create_cleanup_function", function()
+      {
+        finder,
+        "create_cleanup_function",
+        function()
           return function() end
         end,
       },
-      { history, "add_roots_to_history", function(roots)
+      {
+        history,
+        "add_roots_to_history",
+        function(roots)
           captured_history_roots = vim.deepcopy(roots)
         end,
       },
@@ -329,7 +346,7 @@ add("file_browser configures multi-root picker state", function()
     eq(normalize(captured_state.roots[1]), normalize(root_a))
     eq(captured_state.idx, 1)
     eq(normalize(captured_history_roots[2]), normalize(root_b))
-    ok(captured_pick.title:match("%[1/2"))
+    ok(captured_pick.title:match "%[1/2")
   end)
 end)
 
@@ -345,7 +362,10 @@ add("file_browser resumes last directory when configured", function()
     local captured_pick, captured_finder_opts
 
     local overrides = {
-      { package.loaded, "snacks", {
+      {
+        package.loaded,
+        "snacks",
+        {
           picker = {
             pick = function(opts)
               captured_pick = opts
@@ -354,20 +374,34 @@ add("file_browser resumes last directory when configured", function()
           },
         },
       },
-      { finder, "create_finder", function(opts)
+      {
+        finder,
+        "create_finder",
+        function(opts)
           captured_finder_opts = vim.deepcopy(opts)
-          return function() return {} end
+          return function()
+            return {}
+          end
         end,
       },
-      { finder, "create_format_function", function()
+      {
+        finder,
+        "create_format_function",
+        function()
           return function() end
         end,
       },
-      { finder, "create_cleanup_function", function()
+      {
+        finder,
+        "create_cleanup_function",
+        function()
           return function() end
         end,
       },
-      { history, "get_last_dir", function()
+      {
+        history,
+        "get_last_dir",
+        function()
           return resume_dir
         end,
       },
@@ -385,7 +419,6 @@ add("file_browser resumes last directory when configured", function()
   end)
 end)
 
-
 add("file_browser emits lifecycle events and history updates", function()
   with_tmpdir(function(dir)
     local fb = require "filebrowser-picker"
@@ -398,7 +431,10 @@ add("file_browser emits lifecycle events and history updates", function()
     local enter_payload, leave_called, dir_callback_arg
 
     local overrides = {
-      { package.loaded, "snacks", {
+      {
+        package.loaded,
+        "snacks",
+        {
           picker = {
             pick = function(opts)
               captured_pick = opts
@@ -407,25 +443,42 @@ add("file_browser emits lifecycle events and history updates", function()
           },
         },
       },
-      { finder, "create_finder", function(opts)
+      {
+        finder,
+        "create_finder",
+        function(opts)
           captured_finder_opts = vim.deepcopy(opts)
-          return function() return {} end
+          return function()
+            return {}
+          end
         end,
       },
-      { finder, "create_format_function", function()
+      {
+        finder,
+        "create_format_function",
+        function()
           return function() end
         end,
       },
-      { finder, "create_cleanup_function", function()
+      {
+        finder,
+        "create_cleanup_function",
+        function()
           return function() end
         end,
       },
       { history, "add_roots_to_history", function() end },
-      { history, "add_to_history", function(path)
+      {
+        history,
+        "add_to_history",
+        function(path)
           table.insert(history_calls, path)
         end,
       },
-      { events, "create_callback_wrapper", function(event_name, user_cb)
+      {
+        events,
+        "create_callback_wrapper",
+        function(event_name, user_cb)
           return function(...)
             table.insert(event_calls, { event = event_name, args = { ... } })
             if user_cb then
@@ -478,7 +531,10 @@ add("health.check reports dependency status", function()
     local original_executable = vim.fn.executable
 
     local overrides = {
-      { config, "get", function()
+      {
+        config,
+        "get",
+        function()
           return vim.tbl_deep_extend("force", {}, config.defaults, {
             use_fd = true,
             use_rg = true,
@@ -486,7 +542,10 @@ add("health.check reports dependency status", function()
           })
         end,
       },
-      { vim.fn, "executable", function(cmd)
+      {
+        vim.fn,
+        "executable",
+        function(cmd)
           if cmd == "rg" then
             return 1
           elseif cmd == "fd" then
@@ -555,7 +614,7 @@ function M.run_all_tests(opts)
   end
 
   if failed > 0 then
-    error("test run failed")
+    error "test run failed"
   end
 end
 

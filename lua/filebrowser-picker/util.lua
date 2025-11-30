@@ -239,7 +239,7 @@ end
 ---@param callback function(items: FileBrowserItem[]) Callback with results
 function M.scan_directory_async(dir, opts, callback)
   local items = {}
-  
+
   -- Preload git status for this directory if enabled
   if opts.git_status then
     local git = require "filebrowser-picker.git"
@@ -249,15 +249,15 @@ function M.scan_directory_async(dir, opts, callback)
   -- Use fs_opendir + fs_readdir like oil.nvim for better network FS support
   uv.fs_opendir(dir, function(open_err, fd)
     if open_err then
-      if open_err:match("^ENOENT: no such file or directory") then
+      if open_err:match "^ENOENT: no such file or directory" then
         -- If the directory doesn't exist, treat as success with empty results
-        return callback({})
+        return callback {}
       else
         notify.warn("Failed to scan directory: " .. dir .. " (" .. open_err .. ")")
-        return callback({})
+        return callback {}
       end
     end
-    
+
     local function read_entries()
       uv.fs_readdir(fd, function(err, entries)
         if err then
@@ -275,19 +275,19 @@ function M.scan_directory_async(dir, opts, callback)
               read_entries() -- Continue reading more entries
             end
           end
-          
+
           for _, entry in ipairs(entries) do
             local name = entry.name
             local entry_type = entry.type
             local path = dir .. "/" .. name
             local hidden = M.is_hidden(name)
-            
+
             -- Skip hidden files if not configured to show them
             if not opts.hidden and hidden then
               complete_entry()
               goto continue
             end
-            
+
             -- Async stat call to avoid blocking on network filesystems
             uv.fs_stat(path, function(stat_err, stat)
               if stat then
@@ -299,10 +299,10 @@ function M.scan_directory_async(dir, opts, callback)
                   -- For symlinks, check what they actually point to
                   is_dir = stat.type == "directory"
                 end
-                
+
                 -- Use stat.type as primary source of truth, with readdir type as fallback
                 local actual_type = stat.type or entry_type or "file"
-                
+
                 table.insert(items, {
                   file = path,
                   text = name,
@@ -316,7 +316,7 @@ function M.scan_directory_async(dir, opts, callback)
               end
               complete_entry()
             end)
-            
+
             ::continue::
           end
         else
@@ -329,7 +329,7 @@ function M.scan_directory_async(dir, opts, callback)
         end
       end)
     end
-    
+
     read_entries()
   end, 10000) -- 10 second timeout like oil.nvim
 end
@@ -419,19 +419,25 @@ function M.sort_items(items, opts)
 
     -- Both are same type, sort by specified field
     local result
-    if sort_by == "size" then
-      result = (a.size or 0) < (b.size or 0)
-    elseif sort_by == "mtime" then
-      result = (a.mtime or 0) < (b.mtime or 0)
-    else -- name (default)
-      result = a.text:lower() < b.text:lower()
+    if not sort_reverse then
+      if sort_by == "size" then
+        result = (a.size or 0) < (b.size or 0)
+      elseif sort_by == "mtime" then
+        result = (a.mtime or 0) < (b.mtime or 0)
+      else -- name (default)
+        result = a.text:lower() < b.text:lower()
+      end
+    else
+      if sort_by == "size" then
+        result = (a.size or 0) > (b.size or 0)
+      elseif sort_by == "mtime" then
+        result = (a.mtime or 0) > (b.mtime or 0)
+      else -- name (default)
+        result = a.text:lower() > b.text:lower()
+      end
     end
 
-    if sort_reverse then
-      return not result
-    else
-      return result
-    end
+    return result
   end)
 end
 

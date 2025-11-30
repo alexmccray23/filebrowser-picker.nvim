@@ -59,7 +59,7 @@ local function check_version()
   if current >= required then
     ok(string.format("Neovim %d.%d.%d", ver.major, ver.minor, ver.patch))
   else
-    error("filebrowser-picker.nvim requires Neovim >= 0.9.4")
+    error "filebrowser-picker.nvim requires Neovim >= 0.9.4"
   end
 end
 

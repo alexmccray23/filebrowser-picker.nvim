@@ -48,7 +48,7 @@ function M.create_directory_finder(opts, ctx)
       if parent_entry then
         cb(parent_entry)
       end
-      
+
       -- Use async scanner for network filesystem reliability
       util.scan_directory_async(cwd, config, function(items)
         for _, item in ipairs(items) do
@@ -58,7 +58,7 @@ function M.create_directory_finder(opts, ctx)
     else
       -- Use synchronous scanning (legacy behavior)
       local items = util.scan_directory(cwd, config)
-      
+
       -- Add parent directory entry if not at root
       if parent_entry then
         table.insert(items, 1, parent_entry)

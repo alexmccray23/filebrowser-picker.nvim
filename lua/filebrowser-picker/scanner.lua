@@ -167,7 +167,7 @@ local function build_rg_scanner(opts, roots)
     table.insert(base_args, "--follow")
   end
 
-  -- Add max depth limit  
+  -- Add max depth limit
   local max_depth = opts.max_depth or 32
   table.insert(base_args, "--max-depth")
   table.insert(base_args, tostring(max_depth))
@@ -225,7 +225,7 @@ end
 ---@return function
 local function build_uv_scanner(opts, roots)
   local MAX_CONCURRENT = 16
-  local max_depth = opts.max_depth or 32  -- Default depth limit like fd/rg
+  local max_depth = opts.max_depth or 32 -- Default depth limit like fd/rg
   local default_excludes = { ".git", "node_modules", ".venv", "__pycache__", ".DS_Store" }
   local excludes = vim.tbl_extend("force", default_excludes, opts.excludes or {})
 
@@ -270,25 +270,25 @@ local function build_uv_scanner(opts, roots)
   local function load_gitignore_patterns(dir)
     local patterns = {}
     local gitignore_path = vim.fs.joinpath(dir, ".gitignore")
-    
+
     local stat = uv.fs_stat(gitignore_path)
     if stat and stat.type == "file" then
       local fd = uv.fs_open(gitignore_path, "r", 438) -- 438 = 0666
       if fd then
         local data = uv.fs_read(fd, stat.size, 0)
         uv.fs_close(fd)
-        
+
         if data then
-          for line in data:gmatch("[^\r\n]+") do
+          for line in data:gmatch "[^\r\n]+" do
             line = line:gsub("^%s*", ""):gsub("%s*$", "") -- trim whitespace
-            if line ~= "" and not line:match("^#") then
+            if line ~= "" and not line:match "^#" then
               table.insert(patterns, line)
             end
           end
         end
       end
     end
-    
+
     return patterns
   end
 
@@ -313,7 +313,7 @@ local function build_uv_scanner(opts, roots)
     for _, root in ipairs(roots) do
       table.insert(queue, { path = root, depth = 0 })
     end
-    
+
     local active = 0
     local finished = false
     local visited = {} -- Track visited paths to prevent infinite loops
@@ -323,7 +323,7 @@ local function build_uv_scanner(opts, roots)
       if finished then
         return
       end
-      
+
       local dir = dir_entry.path
       local depth = dir_entry.depth
 
