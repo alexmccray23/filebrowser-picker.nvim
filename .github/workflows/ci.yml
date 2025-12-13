@@ -1,0 +1,123 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  stylua:
+    name: Code Formatting
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Stylua
+        uses: JohnnyMorganz/stylua-action@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          version: latest
+          args: --check lua/
+
+  lint:
+    name: Lua Linting
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Selene
+        run: |
+          wget -q https://github.com/Kampfkarren/selene/releases/latest/download/selene-linux.zip
+          unzip -q selene-linux.zip
+          chmod +x selene
+          sudo mv selene /usr/local/bin/
+
+      - name: Run Selene
+        run: |
+          if [ -f selene.toml ]; then
+            selene lua/
+          else
+            echo "No selene.toml found, skipping linting"
+          fi
+
+  test:
+    name: Test Plugin Loading
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        neovim: [stable, nightly]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Neovim
+        uses: rhysd/action-setup-vim@v1
+        with:
+          neovim: true
+          version: ${{ matrix.neovim }}
+
+      - name: Verify Neovim Installation
+        run: nvim --version
+
+      - name: Test Plugin Loads
+        run: |
+          mkdir -p ~/.local/share/nvim/site/pack/deps/start
+          ln -s $(pwd) ~/.local/share/nvim/site/pack/deps/start/filebrowser-picker.nvim
+
+          # Create minimal init.lua for testing
+          cat > /tmp/test_init.lua << 'EOF'
+          -- Add plugin to runtimepath (already done via symlink)
+
+          -- Try to require the plugin
+          local ok, fb = pcall(require, "filebrowser-picker")
+          if not ok then
+            print("ERROR: Failed to load filebrowser-picker")
+            print(fb)
+            vim.cmd("cquit 1")
+          end
+
+          -- Verify config module loads
+          local ok_config, config = pcall(require, "filebrowser-picker.config")
+          if not ok_config then
+            print("ERROR: Failed to load config module")
+            print(config)
+            vim.cmd("cquit 1")
+          end
+
+          -- Verify actions module loads
+          local ok_actions, actions = pcall(require, "filebrowser-picker.actions")
+          if not ok_actions then
+            print("ERROR: Failed to load actions module")
+            print(actions)
+            vim.cmd("cquit 1")
+          end
+
+          print("SUCCESS: All core modules loaded successfully")
+          vim.cmd("quitall! 0")
+          EOF
+
+          # Run the test (will fail if plugin doesn't load)
+          nvim --headless --noplugin -u /tmp/test_init.lua
+
+      - name: Check Health (Neovim 0.10+)
+        if: matrix.neovim == 'nightly' || matrix.neovim == 'stable'
+        run: |
+          # Health check requires the plugin to be available
+          mkdir -p ~/.config/nvim
+          cat > ~/.config/nvim/init.lua << 'EOF'
+          -- Minimal config for health check
+          vim.opt.runtimepath:append(vim.fn.getcwd())
+          EOF
+
+          # Run health check and capture output
+          nvim --headless "+checkhealth filebrowser-picker" +qa 2>&1 | tee health.log || true
+
+          # Display the output
+          cat health.log
+
+          # Check for critical errors (missing required dependencies)
+          if grep -q "snacks.nvim is not installed" health.log; then
+            echo "WARNING: snacks.nvim not available in CI (expected - it's a runtime dependency)"
+          fi
