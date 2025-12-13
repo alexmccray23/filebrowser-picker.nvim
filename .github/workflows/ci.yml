@@ -104,17 +104,9 @@ jobs:
           vim.cmd("cquit! 0")
           EOF
 
-          # Run the test with timeout (will fail if plugin doesn't load)
-          timeout 30s nvim --headless --noplugin -u /tmp/test_init.lua || {
-            exitcode=$?
-            if [ $exitcode -eq 124 ]; then
-              echo "ERROR: Plugin load test timed out after 30 seconds"
-              exit 1
-            elif [ $exitcode -ne 0 ]; then
-              echo "ERROR: Plugin load test failed with exit code $exitcode"
-              exit $exitcode
-            fi
-          }
+          # Run the test (will fail if plugin doesn't load)
+          # Note: Step-level timeout-minutes handles hanging, no need for shell timeout
+          nvim --headless --noplugin -u /tmp/test_init.lua
 
       - name: Check Health (Neovim 0.10+)
         if: matrix.neovim == 'nightly' || matrix.neovim == 'stable'
@@ -128,18 +120,11 @@ jobs:
           EOF
 
           # Run health check with explicit quit
-          timeout 30s nvim --headless -c "checkhealth filebrowser-picker" -c "quitall!" 2>&1 | tee health.log || {
-            exitcode=$?
-            if [ $exitcode -eq 124 ]; then
-              echo "ERROR: Health check timed out after 30 seconds"
-              exit 1
-            fi
-          }
-
-          # Display the output
-          cat health.log
+          # Note: Step-level timeout-minutes handles hanging, no need for shell timeout
+          nvim --headless -c "checkhealth filebrowser-picker" -c "quitall!" 2>&1 | tee health.log || true
 
           # Check for critical errors (missing required dependencies)
           if grep -q "snacks.nvim is not installed" health.log; then
-            echo "WARNING: snacks.nvim not available in CI (expected - it's a runtime dependency)"
+            echo ""
+            echo "INFO: snacks.nvim not available in CI (expected - it's a runtime dependency)"
           fi
