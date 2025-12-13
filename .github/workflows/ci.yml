@@ -10,6 +10,7 @@ jobs:
   stylua:
     name: Code Formatting
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
 
@@ -23,27 +24,31 @@ jobs:
   lint:
     name: Lua Linting
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Selene
-        run: |
-          wget -q https://github.com/Kampfkarren/selene/releases/latest/download/selene-linux.zip
-          unzip -q selene-linux.zip
-          chmod +x selene
-          sudo mv selene /usr/local/bin/
-
-      - name: Run Selene
+      - name: Check for selene.toml
+        id: check-selene
         run: |
           if [ -f selene.toml ]; then
-            selene lua/
+            echo "has_config=true" >> $GITHUB_OUTPUT
           else
+            echo "has_config=false" >> $GITHUB_OUTPUT
             echo "No selene.toml found, skipping linting"
           fi
+
+      - name: Run Selene
+        if: steps.check-selene.outputs.has_config == 'true'
+        uses: NTBBloodbath/selene-action@v1.0.0
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          args: lua/
 
   test:
     name: Test Plugin Loading
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -62,6 +67,7 @@ jobs:
         run: nvim --version
 
       - name: Test Plugin Loads
+        timeout-minutes: 2
         run: |
           mkdir -p ~/.local/share/nvim/site/pack/deps/start
           ln -s $(pwd) ~/.local/share/nvim/site/pack/deps/start/filebrowser-picker.nvim
@@ -98,11 +104,21 @@ jobs:
           vim.cmd("quitall! 0")
           EOF
 
-          # Run the test (will fail if plugin doesn't load)
-          nvim --headless --noplugin -u /tmp/test_init.lua
+          # Run the test with timeout (will fail if plugin doesn't load)
+          timeout 30s nvim --headless --noplugin -u /tmp/test_init.lua || {
+            exitcode=$?
+            if [ $exitcode -eq 124 ]; then
+              echo "ERROR: Plugin load test timed out after 30 seconds"
+              exit 1
+            elif [ $exitcode -ne 0 ]; then
+              echo "ERROR: Plugin load test failed with exit code $exitcode"
+              exit $exitcode
+            fi
+          }
 
       - name: Check Health (Neovim 0.10+)
         if: matrix.neovim == 'nightly' || matrix.neovim == 'stable'
+        timeout-minutes: 2
         run: |
           # Health check requires the plugin to be available
           mkdir -p ~/.config/nvim
@@ -111,8 +127,14 @@ jobs:
           vim.opt.runtimepath:append(vim.fn.getcwd())
           EOF
 
-          # Run health check and capture output
-          nvim --headless "+checkhealth filebrowser-picker" +qa 2>&1 | tee health.log || true
+          # Run health check with explicit quit
+          timeout 30s nvim --headless -c "checkhealth filebrowser-picker" -c "quitall!" 2>&1 | tee health.log || {
+            exitcode=$?
+            if [ $exitcode -eq 124 ]; then
+              echo "ERROR: Health check timed out after 30 seconds"
+              exit 1
+            fi
+          }
 
           # Display the output
           cat health.log
