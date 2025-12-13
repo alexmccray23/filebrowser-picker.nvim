@@ -101,7 +101,7 @@ jobs:
           end
 
           print("SUCCESS: All core modules loaded successfully")
-          vim.cmd("quitall! 0")
+          vim.cmd("cquit! 0")
           EOF
 
           # Run the test with timeout (will fail if plugin doesn't load)
