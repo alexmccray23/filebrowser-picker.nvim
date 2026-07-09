@@ -75,22 +75,41 @@ local STATUS_PRIORITY = {
   ignored = 1,
 }
 
----Get git root for a given path with realpath normalization
+---@class filebrowser-picker.GitRoot
+---@field key string Realpath of the repo root — consistent cache key across symlinked views
+---@field prefix string Unresolved root as walked — shares its prefix with the query path, so
+---relative paths must be computed against this (a realpath prefix would not match a path
+---browsed through a symlink)
+
+-- Cache git-root lookups per query path: get_status_sync runs for every
+-- rendered row, and each lookup is an fs_stat walk plus a realpath
+local root_cache = {}
+local ROOT_CACHE_TTL = 30 * 1000 -- ms
+
+---Get git root info for a file or directory path
 ---@param path string
----@return string|nil
+---@return filebrowser-picker.GitRoot|nil
 local function get_git_root(path)
+  local now = uv.now()
+  local hit = root_cache[path]
+  if hit and (now - hit.timestamp) < ROOT_CACHE_TTL then
+    return hit.root
+  end
+
+  local root = nil
   local current = path
   while current ~= "/" do
     local git_dir = current .. "/.git"
     local stat = uv.fs_stat(git_dir)
     if stat then
-      -- Use realpath to ensure consistent cache keys
-      local real_path = uv.fs_realpath(current)
-      return real_path or current
+      root = { key = uv.fs_realpath(current) or current, prefix = current }
+      break
     end
     current = current:match "^(.+)/[^/]*$" or "/"
   end
-  return nil
+
+  root_cache[path] = { root = root, timestamp = now }
+  return root
 end
 
 ---Parse git status output
@@ -227,28 +246,30 @@ end
 ---@param file_path string Absolute path to file
 ---@param callback function(status: string|nil)
 function M.get_status(file_path, callback)
-  local git_root = get_git_root(file_path)
-  if not git_root then
+  local root = get_git_root(file_path)
+  if not root then
     callback(nil)
     return
   end
 
-  local cached = git_cache[git_root]
+  -- Relative paths are computed against the unresolved prefix so lookups
+  -- work when the repo is browsed through a symlinked path
+  local relative_path = file_path:sub(#root.prefix + 2)
+
+  local cached = git_cache[root.key]
   local now = uv.now()
 
   -- Check if cache is valid (not expired and index hasn't changed)
-  local cache_valid = cached and (now - cached.timestamp) < CACHE_TTL and not has_index_changed(git_root)
+  local cache_valid = cached and (now - cached.timestamp) < CACHE_TTL and not has_index_changed(root.key)
 
   if cache_valid then
-    local relative_path = file_path:sub(#git_root + 2) -- Remove git_root/ prefix
     callback(cached.status_map[relative_path])
     return
   end
 
   -- Fetch fresh git status; the fetch completes in a fast (libuv) context,
   -- so hand the result back on the main loop
-  fetch_git_status(git_root, function(status_map)
-    local relative_path = file_path:sub(#git_root + 2) -- Remove git_root/ prefix
+  fetch_git_status(root.key, function(status_map)
     vim.schedule(function()
       callback(status_map[relative_path])
     end)
@@ -259,22 +280,22 @@ end
 ---@param file_path string Absolute path to file
 ---@return string|nil
 function M.get_status_sync(file_path)
-  local git_root = get_git_root(file_path)
-  if not git_root then
+  local root = get_git_root(file_path)
+  if not root then
     return nil
   end
 
-  local cached = git_cache[git_root]
+  local cached = git_cache[root.key]
   if not cached then
     return nil
   end
 
   -- If index has changed significantly, return nil to trigger refresh
-  if has_index_changed(git_root) then
+  if has_index_changed(root.key) then
     return nil
   end
 
-  local relative_path = file_path:sub(#git_root + 2) -- Remove git_root/ prefix
+  local relative_path = file_path:sub(#root.prefix + 2) -- Remove root/ prefix
   return cached.status_map[relative_path]
 end
 
@@ -285,6 +306,7 @@ function M.invalidate_cache(root_path)
     git_cache[root_path] = nil
   else
     git_cache = {}
+    root_cache = {}
   end
 end
 
@@ -293,24 +315,24 @@ end
 ---@param on_complete function? Optional callback when git status is loaded
 ---@param opts { suppress_cached_callback?: boolean }? Optional behavior overrides
 function M.preload_status(dir_path, on_complete, opts)
-  local git_root = get_git_root(dir_path)
-  if not git_root then
+  local root = get_git_root(dir_path)
+  if not root then
     return
   end
 
   opts = opts or {}
   local suppress_cached_callback = opts.suppress_cached_callback
 
-  local cached = git_cache[git_root]
+  local cached = git_cache[root.key]
   local now = uv.now()
 
   -- Start watcher to invalidate on HEAD/index changes
   if M.watch_repo then
-    M.watch_repo(git_root, on_complete)
+    M.watch_repo(root.key, on_complete)
   end
 
   -- Check if cache is valid (not expired and index hasn't changed)
-  local cache_valid = cached and (now - cached.timestamp) < CACHE_TTL and not has_index_changed(git_root)
+  local cache_valid = cached and (now - cached.timestamp) < CACHE_TTL and not has_index_changed(root.key)
 
   if cache_valid then
     if on_complete and not suppress_cached_callback then
@@ -320,7 +342,7 @@ function M.preload_status(dir_path, on_complete, opts)
   end
 
   -- Preload in background
-  fetch_git_status(git_root, function(status_map)
+  fetch_git_status(root.key, function(status_map)
     -- Status is now cached for future sync calls
     if on_complete then
       vim.schedule(on_complete)

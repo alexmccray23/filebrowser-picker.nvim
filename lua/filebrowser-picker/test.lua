@@ -589,7 +589,7 @@ add("health.check reports dependency status", function()
             return 0
           elseif cmd == "git" then
             return 0
-          elseif cmd == "trash" or cmd == "trash-put" then
+          elseif cmd == "trash" or cmd == "trash-put" or cmd == "gtrash" or cmd == "rmtrash" then
             return 0
           end
           return original_executable(cmd)
@@ -600,10 +600,13 @@ add("health.check reports dependency status", function()
 
     local recorder = with_health_recorder(function()
       with_overrides(overrides, function()
+        -- Reload health and delete so their executable caches see the stub
         package.loaded["filebrowser-picker.health"] = nil
+        package.loaded["filebrowser-picker.delete"] = nil
         local health = require "filebrowser-picker.health"
         health.check()
         package.loaded["filebrowser-picker.health"] = nil
+        package.loaded["filebrowser-picker.delete"] = nil
       end)
     end)
 
@@ -717,6 +720,57 @@ add("scanner (uv) handles symlink cycles without hanging", function()
   end)
 end)
 
+add("health.check does not report disabled missing tools as available", function()
+  with_tmpdir(function(dir)
+    local config = require "filebrowser-picker.config"
+    local original_executable = vim.fn.executable
+
+    local overrides = {
+      {
+        config,
+        "get",
+        function()
+          return vim.tbl_deep_extend("force", {}, config.defaults, {
+            use_fd = false,
+            use_rg = false,
+            history_file = vim.fn.fnamemodify(dir .. "/history.json", ":p"),
+          })
+        end,
+      },
+      {
+        vim.fn,
+        "executable",
+        function(cmd)
+          if cmd == "rg" or cmd == "fd" then
+            return 0
+          end
+          return original_executable(cmd)
+        end,
+      },
+      { package.loaded, "snacks", {} },
+    }
+
+    local recorder = with_health_recorder(function()
+      with_overrides(overrides, function()
+        package.loaded["filebrowser-picker.health"] = nil
+        local health = require "filebrowser-picker.health"
+        health.check()
+        package.loaded["filebrowser-picker.health"] = nil
+      end)
+    end)
+
+    local ok_msgs = recorder._calls.ok
+    local warn_msgs = recorder._calls.warn
+    ok(not vim.tbl_contains(ok_msgs, "ripgrep available"), "must not report missing rg as available")
+    ok(not vim.tbl_contains(ok_msgs, "fd available"), "must not report missing fd as available")
+    ok(vim.tbl_contains(ok_msgs, "ripgrep not found (disabled via use_rg=false)"), "missing disabled-rg ok message")
+    ok(vim.tbl_contains(ok_msgs, "fd not found (disabled via use_fd=false)"), "missing disabled-fd ok message")
+    for _, msg in ipairs(warn_msgs) do
+      ok(not msg:match "^ripgrep" and not msg:match "^fd", "disabled tools must not warn: " .. msg)
+    end
+  end)
+end)
+
 -- ============================================================================
 -- Keymap tests
 -- ============================================================================
@@ -807,6 +861,40 @@ if vim.fn.executable "git" == 1 then
       eq(git_status_for(real .. "/untracked.txt"), "untracked")
       -- The rename's old-path field must not be parsed as a record of its own
       eq(git_status_for(real .. "/old.txt"), nil, "rename old-path field leaked into status map")
+
+      git.invalidate_cache()
+    end)
+  end)
+
+  add("git.get_status resolves files browsed through symlinked paths", function()
+    with_tmpdir(function(dir)
+      local repo = dir .. "/real"
+      vim.fn.mkdir(repo, "p")
+      local function run_git(args)
+        local cmd = { "git", "-C", repo, "-c", "commit.gpgsign=false" }
+        local out = vim.fn.system(vim.list_extend(cmd, args))
+        eq(vim.v.shell_error, 0, "git failed: " .. table.concat(args, " ") .. "\n" .. out)
+      end
+
+      run_git { "init", "-q" }
+      run_git { "config", "user.email", "test@example.com" }
+      run_git { "config", "user.name", "test" }
+      vim.fn.writefile({ "a" }, repo .. "/committed.txt")
+      run_git { "add", "." }
+      run_git { "commit", "-q", "-m", "init" }
+      vim.fn.writefile({ "changed" }, repo .. "/committed.txt")
+
+      -- The link name must differ in LENGTH from the target: the old buggy
+      -- code computed relative paths by prefix length against the realpath
+      -- root and passed accidentally when the lengths matched
+      local link = dir .. "/symlinked-view"
+      if not uv.fs_symlink(repo, link, { dir = true }) then
+        return -- filesystem without symlink support; nothing to test
+      end
+
+      -- The query path goes through the symlink; the cache key is the
+      -- resolved repo but relative lookups must use the symlinked prefix
+      eq(git_status_for(link .. "/committed.txt"), "modified", "no git badge through symlinked path")
 
       git.invalidate_cache()
     end)

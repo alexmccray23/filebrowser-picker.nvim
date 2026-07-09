@@ -86,8 +86,10 @@ local function check_optional_modules()
     warn "No icon provider detected; fallback glyphs will be used"
   end
 
-  if has "trash" or vim.fn.executable "trash" == 1 or vim.fn.executable "trash-put" == 1 then
-    ok "Trash utility available"
+  -- Same detection deletion uses (trash-put, trash, gtrash, rmtrash)
+  local trash_cmd = require("filebrowser-picker.delete").find_trash_cmd()
+  if trash_cmd then
+    ok("Trash utility available: " .. trash_cmd)
   else
     warn "No trash utility detected; deletions will be permanent unless `use_trash` is disabled"
   end
@@ -96,16 +98,20 @@ end
 local function check_cli_tools(cfg)
   start "External CLI tools"
 
-  if cfg.use_rg and vim.fn.executable "rg" == 0 then
+  if vim.fn.executable "rg" == 1 then
+    ok "ripgrep available"
+  elseif cfg.use_rg then
     warn "ripgrep not found; fast filtering disabled (set `use_rg=false` to silence)"
   else
-    ok "ripgrep available"
+    ok "ripgrep not found (disabled via use_rg=false)"
   end
 
-  if cfg.use_fd and vim.fn.executable "fd" == 0 then
+  if vim.fn.executable "fd" == 1 then
+    ok "fd available"
+  elseif cfg.use_fd then
     warn "fd not found; falling back to built-in scanner (set `use_fd=false` to silence)"
   else
-    ok "fd available"
+    ok "fd not found (disabled via use_fd=false)"
   end
 
   if vim.fn.executable "git" == 0 then

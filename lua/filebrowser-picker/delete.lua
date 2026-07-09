@@ -17,7 +17,8 @@ local function has_executable(cmd)
   return executable_cache[cmd]
 end
 
----Find available trash command
+---Find available trash command (also used by health.lua so the health
+---check reflects exactly what deletion will do)
 ---@return string?
 local function find_trash_cmd()
   -- Check common trash commands in order of preference
@@ -35,6 +36,8 @@ local function find_trash_cmd()
   end
   return nil
 end
+
+M.find_trash_cmd = find_trash_cmd
 
 ---Check if directory is empty
 ---@param path string
