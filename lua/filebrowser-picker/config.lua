@@ -105,6 +105,8 @@ M.defaults = {
     ["<C-e>"] = "goto_home",
     ["<C-r>"] = "goto_cwd",
     ["<C-n>"] = "cycle_roots",
+    -- Printable keys (~, -, =, g-/leader-prefixed) are bound normal-mode only
+    -- by actions.get_keymaps, so they stay typeable in the filter input
     ["~"] = "goto_home",
     ["-"] = "goto_previous_dir",
     ["="] = "goto_project_root",

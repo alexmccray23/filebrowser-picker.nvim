@@ -108,6 +108,13 @@ jobs:
           # Note: Step-level timeout-minutes handles hanging, no need for shell timeout
           nvim --headless --noplugin -u /tmp/test_init.lua
 
+      - name: Run Unit Tests
+        timeout-minutes: 3
+        run: |
+          nvim --headless --noplugin -u NONE \
+            --cmd "set rtp+=$(pwd)" \
+            -c "lua local ok, err = pcall(function() require('filebrowser-picker.test').run_all_tests({verbose = true}) end) if ok then vim.cmd('quitall!') else io.stderr:write(tostring(err) .. '\n') vim.cmd('cquit 1') end"
+
       - name: Check Health (Neovim 0.10+)
         if: matrix.neovim == 'nightly' || matrix.neovim == 'stable'
         timeout-minutes: 2

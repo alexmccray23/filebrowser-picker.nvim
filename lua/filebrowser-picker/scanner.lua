@@ -26,21 +26,30 @@ local function spawn_streaming(cmd, args, on_line, on_exit, cwd)
   local stderr = uv.new_pipe(false)
   local handle
 
+  -- The process can exit while stdout still has buffered data in flight, so
+  -- completion is only reported once both the exit code and stdout EOF arrive
+  local exit_code = nil
+  local stdout_done = false
+  local function try_finish()
+    if exit_code ~= nil and stdout_done and on_exit then
+      local cb = on_exit
+      on_exit = nil
+      cb(exit_code)
+    end
+  end
+
   handle = uv.spawn(cmd, {
     args = args,
     stdio = { nil, stdout, stderr },
     cwd = cwd,
   }, function(code, _)
-    stdout:read_stop()
     stderr:read_stop()
-    stdout:close()
     stderr:close()
     if handle and not handle:is_closing() then
       handle:close()
     end
-    if on_exit then
-      on_exit(code)
-    end
+    exit_code = code
+    try_finish()
   end)
 
   if not handle then
@@ -52,17 +61,43 @@ local function spawn_streaming(cmd, args, on_line, on_exit, cwd)
     return function() end
   end
 
+  -- Buffer partial lines: pipe data arrives in arbitrary chunks, so a path can
+  -- straddle a chunk boundary and must not be emitted as two truncated lines
+  local partial = ""
   stdout:read_start(function(err, data)
     if err then
+      stdout:read_stop()
+      stdout:close()
+      stdout_done = true
+      try_finish()
       return
     end
     if data then
-      -- Process each line
-      for line in data:gmatch "[^\r\n]+" do
-        if line and line ~= "" then
+      partial = partial .. data
+      local from = 1
+      while true do
+        local nl = partial:find("\n", from, true)
+        if not nl then
+          break
+        end
+        local line = partial:sub(from, nl - 1):gsub("\r$", "")
+        if line ~= "" then
           on_line(line)
         end
+        from = nl + 1
       end
+      partial = partial:sub(from)
+    else
+      -- EOF: flush any trailing line without a newline
+      local line = partial:gsub("\r$", "")
+      partial = ""
+      if line ~= "" then
+        on_line(line)
+      end
+      stdout:read_stop()
+      stdout:close()
+      stdout_done = true
+      try_finish()
     end
   end)
 
@@ -157,7 +192,7 @@ end
 ---@param roots string[]
 ---@return function
 local function build_rg_scanner(opts, roots)
-  local base_args = { "--files", "--no-color" }
+  local base_args = { "--files", "--color", "never" }
 
   if opts.hidden then
     table.insert(base_args, "--hidden")
@@ -319,6 +354,10 @@ local function build_uv_scanner(opts, roots)
     local visited = {} -- Track visited paths to prevent infinite loops
     local gitignore_cache = {} -- Cache gitignore patterns per directory
 
+    -- Forward declarations: these locals call each other from async callbacks,
+    -- so they must be in scope before any of the bodies are compiled
+    local process_next, process_directory_impl
+
     local function process_directory(dir_entry)
       if finished then
         return
@@ -331,6 +370,12 @@ local function build_uv_scanner(opts, roots)
       uv.fs_realpath(dir, function(err, real_path)
         real_path = real_path or dir
         if visited[real_path] then
+          -- This directory was counted as active by process_next; release it
+          -- or the scan never reaches the done condition
+          active = active - 1
+          if not finished then
+            process_next()
+          end
           return
         end
         visited[real_path] = true
@@ -338,7 +383,7 @@ local function build_uv_scanner(opts, roots)
       end)
     end
 
-    local function process_directory_impl(dir, depth)
+    function process_directory_impl(dir, depth)
       if finished then
         return
       end
@@ -387,7 +432,10 @@ local function build_uv_scanner(opts, roots)
                 table.insert(queue, { path = full_path, depth = depth + 1 })
               end
             elseif type == "link" and opts.follow_symlinks then
-              -- For symlinks, check what they point to (with loop protection) - async
+              -- For symlinks, check what they point to (with loop protection) - async.
+              -- Count the resolution as active work so the scan neither finishes
+              -- before the callbacks land nor drops directories they enqueue.
+              active = active + 1
               uv.fs_realpath(full_path, function(real_err, real_target)
                 if not real_err and real_target and not visited[real_target] then
                   uv.fs_stat(full_path, function(stat_err, stat)
@@ -398,7 +446,16 @@ local function build_uv_scanner(opts, roots)
                         table.insert(queue, { path = full_path, depth = depth + 1 })
                       end
                     end
+                    active = active - 1
+                    if not finished then
+                      process_next()
+                    end
                   end)
+                else
+                  active = active - 1
+                  if not finished then
+                    process_next()
+                  end
                 end
               end)
             end

@@ -279,8 +279,6 @@ require("filebrowser-picker").setup({
   -- Performance optimizations (optional)
   performance = {
     ui_optimizations = false,     -- Enable for large directories, detailed view
-    refresh_batching = false,     -- Enable for file finder mode, large codebases
-    refresh_rate_ms = 16,         -- Refresh rate (~60fps)
   },
   
   -- Event callbacks
@@ -426,8 +424,6 @@ require("filebrowser-picker").setup({
   -- Enable performance optimizations
   performance = {
     ui_optimizations = true,    -- Icon caching, formatting optimizations
-    refresh_batching = true,    -- Debounced refreshes for file finder
-    refresh_rate_ms = 16,       -- ~60fps refresh rate (optional)
   },
   -- your other config...
 })
@@ -444,15 +440,12 @@ require("filebrowser-picker").setup({
 - **Optimized formatting**: Custom alignment with intelligent truncation
 - **Permission fast-path**: Uses cached file modes to avoid redundant stat calls
 
-### Refresh Batching
+### Refresh Batching (built-in)
 
-**When to enable:** `refresh_batching = true`
-- File finder mode with large codebases or slow filesystems
-
-**Benefits:**
-- **Debounced refreshes**: Prevents UI thrashing during rapid file discovery
-- **Configurable refresh rate**: Balance responsiveness with system resources
-- **Smart batching**: Only refreshes when new items are actually added
+File discovery streams through snacks.nvim's async finder, which batches list
+updates natively — no configuration needed. The old
+`performance.refresh_batching` / `refresh_rate_ms` options are deprecated
+no-ops and can be removed from your config.
 
 ### Legacy Usage (Still Supported)
 
@@ -464,17 +457,16 @@ require("filebrowser-picker").setup({
 
 -- Manual installation
 require("filebrowser-picker.perf").install()
-require("filebrowser-picker.perf_batch").install({ refresh_ms = 16 })
 ```
 
 ### Performance Scenarios
 
 | Scenario | Recommended Configuration |
 |----------|---------------------------|
-| **Large monorepos** | Both `ui_optimizations = true` + `refresh_batching = true` |
+| **Large monorepos** | `ui_optimizations = true` |
 | **Network filesystems** | `ui_optimizations = true` with appropriate scanner |
-| **Detailed view usage** | `ui_optimizations = true` for formatting optimizations |  
-| **Multi-root workflows** | `refresh_batching = true` for smooth file discovery |
+| **Detailed view usage** | `ui_optimizations = true` for formatting optimizations |
+| **Multi-root workflows** | Defaults (file discovery batches natively) |
 | **General usage** | Default settings work well for most cases |
 
 ## Events System

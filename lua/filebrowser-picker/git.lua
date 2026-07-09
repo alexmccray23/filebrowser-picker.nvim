@@ -10,7 +10,7 @@ local CACHE_TTL = 15 * 60 * 1000 -- 15 minutes in milliseconds
 -- Cache for .git/index mtime to invalidate cache efficiently
 local index_mtime_cache = {}
 
--- Git status mappings from porcelain format
+-- Git status mappings from porcelain format (common exact codes)
 local STATUS_CODES = {
   ["??"] = "untracked",
   ["!!"] = "ignored",
@@ -26,6 +26,41 @@ local STATUS_CODES = {
   ["AA"] = "unmerged",
   ["DD"] = "unmerged",
 }
+
+---Resolve a two-character porcelain code to a status, deriving combos
+---(e.g. "AM", "AD", "RM") from the index/worktree columns when not
+---covered by the exact-match table
+---@param code string Two-character XY status code
+---@return string
+local function status_for(code)
+  local mapped = STATUS_CODES[code]
+  if mapped then
+    return mapped
+  end
+  local x, y = code:sub(1, 1), code:sub(2, 2)
+  if x == "U" or y == "U" then
+    return "unmerged"
+  end
+  if y == "M" then
+    return "modified"
+  end
+  if y == "D" then
+    return "deleted"
+  end
+  if x == "M" or x == "D" then
+    return "staged"
+  end
+  if x == "A" then
+    return "added"
+  end
+  if x == "R" then
+    return "renamed"
+  end
+  if x == "C" then
+    return "copied"
+  end
+  return "unknown"
+end
 
 -- Priority system for status (higher = more important)
 local STATUS_PRIORITY = {
@@ -59,27 +94,30 @@ local function get_git_root(path)
 end
 
 ---Parse git status output
----@param output string Raw git status --porcelain output
+---@param output string Raw git status --porcelain=v1 -z output
 ---@return table<string, string> Map of file paths to status
 local function parse_git_status(output)
   local status_map = {}
 
-  -- Split by null bytes (git --porcelain -z)
-  local lines = vim.split(output, "\0", { plain = true })
-  for _, line in ipairs(lines) do
-    if line:len() >= 3 then
-      local status_code = line:sub(1, 2)
-      local file_path = line:sub(4)
+  -- Split by null bytes (git --porcelain -z): each record is `XY path`.
+  -- Renames/copies are `XY newpath\0oldpath\0` (the ` -> ` separator only
+  -- exists in non -z output), so the old path arrives as an extra field
+  -- that must be consumed, not parsed as a record of its own.
+  local fields = vim.split(output, "\0", { plain = true })
+  local i = 1
+  while i <= #fields do
+    local entry = fields[i]
+    i = i + 1
 
-      -- Handle renamed files (original -> new format)
-      if status_code:sub(1, 1) == "R" then
-        local parts = vim.split(file_path, " -> ")
-        if #parts == 2 then
-          file_path = parts[2] -- Use new filename
-        end
+    if entry:len() >= 4 then
+      local status_code = entry:sub(1, 2)
+      local file_path = entry:sub(4)
+
+      if status_code:find("R", 1, true) or status_code:find("C", 1, true) then
+        i = i + 1 -- skip the original-path field of a rename/copy
       end
 
-      local status = STATUS_CODES[status_code] or "unknown"
+      local status = status_for(status_code)
 
       -- Store the highest priority status for this file
       local existing_priority = STATUS_PRIORITY[status_map[file_path]] or 0
@@ -99,24 +137,19 @@ end
 ---@param callback function(status_map: table<string, string>)
 local function fetch_git_status(root_path, callback)
   local stdout = uv.new_pipe(false)
-  local output = ""
+  local chunks = {}
 
-  local handle = uv.spawn("git", {
-    stdio = { nil, stdout, nil },
-    cwd = root_path,
-    args = {
-      "--no-pager",
-      "status",
-      "--porcelain=v1",
-      "--ignored=matching",
-      "-z",
-      "-unormal", -- Include untracked files
-    },
-  }, function(code)
-    stdout:close()
+  -- The process can exit while stdout still has buffered data in flight, so
+  -- the output is only parsed once both the exit code and stdout EOF arrive
+  local exit_code = nil
+  local stdout_done = false
+  local function try_finish()
+    if exit_code == nil or not stdout_done then
+      return
+    end
 
-    if code == 0 then
-      local status_map = parse_git_status(output)
+    if exit_code == 0 then
+      local status_map = parse_git_status(table.concat(chunks))
 
       -- Cache the results
       git_cache[root_path] = {
@@ -129,17 +162,43 @@ local function fetch_git_status(root_path, callback)
       -- Git command failed, return empty status
       callback {}
     end
+  end
+
+  local handle
+  handle = uv.spawn("git", {
+    stdio = { nil, stdout, nil },
+    cwd = root_path,
+    args = {
+      "--no-pager",
+      "status",
+      "--porcelain=v1",
+      "--ignored=matching",
+      "-z",
+      "-unormal", -- Include untracked files
+    },
+  }, function(code)
+    if handle and not handle:is_closing() then
+      handle:close()
+    end
+    exit_code = code
+    try_finish()
   end)
 
   if not handle then
+    stdout:close()
     callback {}
     return
   end
 
   stdout:read_start(function(err, data)
-    if not err and data then
-      output = output .. data
+    if err or not data then
+      stdout:read_stop()
+      stdout:close()
+      stdout_done = true
+      try_finish()
+      return
     end
+    chunks[#chunks + 1] = data
   end)
 end
 
@@ -186,10 +245,13 @@ function M.get_status(file_path, callback)
     return
   end
 
-  -- Fetch fresh git status
+  -- Fetch fresh git status; the fetch completes in a fast (libuv) context,
+  -- so hand the result back on the main loop
   fetch_git_status(git_root, function(status_map)
     local relative_path = file_path:sub(#git_root + 2) -- Remove git_root/ prefix
-    callback(status_map[relative_path])
+    vim.schedule(function()
+      callback(status_map[relative_path])
+    end)
   end)
 end
 
@@ -281,14 +343,20 @@ function M.watch_repo(root, on_change)
     if not w then
       return
     end
-    w:start(path, {}, function()
-      M.invalidate_cache(root)
-      if on_change then
-        pcall(on_change)
-      end
-      -- kick off a refresh in background
-      pcall(M.preload_status, root, on_change)
-    end)
+    -- fs_event callbacks run in a fast (libuv) context where on_change may
+    -- touch the picker/UI, so the handler must run on the main loop
+    w:start(
+      path,
+      {},
+      vim.schedule_wrap(function()
+        M.invalidate_cache(root)
+        if on_change then
+          pcall(on_change)
+        end
+        -- kick off a refresh in background
+        pcall(M.preload_status, root, on_change)
+      end)
+    )
     return w
   end
   local head = root .. "/.git/HEAD"

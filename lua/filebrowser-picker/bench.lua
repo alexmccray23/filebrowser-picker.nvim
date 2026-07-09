@@ -21,10 +21,12 @@ function M.profile_scanners(opts)
   notify.info("Profiling scanners for: " .. vim.fn.fnamemodify(test_path, ":~:."))
 
   local results = {}
+  -- Pin use_fd/use_rg per config: build_scanner prefers rg, then fd, then uv,
+  -- so each benchmark must disable the higher-priority scanners explicitly
   local scanner_configs = {
-    { name = "fd", opts = { hidden = false, respect_gitignore = true, max_depth = 32 } },
-    { name = "rg", opts = { hidden = false, respect_gitignore = true, max_depth = 32 } },
-    { name = "uv", opts = { hidden = false, respect_gitignore = true, max_depth = 32 } },
+    { name = "fd", executable = "fd", opts = { hidden = false, respect_gitignore = true, max_depth = 32, use_rg = false, use_fd = true } },
+    { name = "rg", executable = "rg", opts = { hidden = false, respect_gitignore = true, max_depth = 32, use_rg = true, use_fd = false } },
+    { name = "uv", opts = { hidden = false, respect_gitignore = true, max_depth = 32, use_rg = false, use_fd = false } },
   }
 
   -- Test each scanner
@@ -33,8 +35,11 @@ function M.profile_scanners(opts)
     local file_count = 0
     local completed = false
 
-    -- Get the scanner function
-    local scan_fn = scanner.build_scanner(config.opts, { test_path })
+    -- Skip (rather than silently fall back to uv) when the binary is missing
+    local scan_fn
+    if not config.executable or vim.fn.executable(config.executable) == 1 then
+      scan_fn = scanner.build_scanner(config.opts, { test_path })
+    end
 
     if scan_fn then
       -- Run the scan

@@ -2,7 +2,6 @@ local M = {}
 
 local uv = vim.uv or vim.loop
 local util = require "filebrowser-picker.util"
-local scanner = require "filebrowser-picker.scanner"
 local notify = require "filebrowser-picker.notify"
 local git = require "filebrowser-picker.git"
 local delete = require "filebrowser-picker.delete"
@@ -16,140 +15,6 @@ local events = require "filebrowser-picker.events"
 ---@field size number File size in bytes
 ---@field mtime number Last modified time
 ---@field type string File type (file, directory, symlink)
-
----Create finder for directory browsing with optional async scanning
----@param opts table
----@param ctx table
----@return function
-function M.create_directory_finder(opts, ctx)
-  return function(cb)
-    local cwd = ctx.picker:cwd()
-    local config = opts or {}
-
-    -- Add parent directory entry if not at root
-    -- Get home directory safely (expand ~ outside of async context)
-    local home_dir = (vim.loop.os_homedir()) or ("/home/" .. (os.getenv "USER" or "user"))
-    local parent_entry = nil
-    if cwd ~= "/" and cwd ~= home_dir then
-      parent_entry = {
-        file = util.safe_dirname(cwd),
-        text = "../",
-        dir = true,
-        hidden = false,
-        size = 0,
-        mtime = 0,
-        type = "directory",
-      }
-    end
-
-    -- Use async or sync scanning based on configuration
-    if config.async_directory_scan ~= false then -- Default to async
-      -- Add parent entry immediately for better responsiveness
-      if parent_entry then
-        cb(parent_entry)
-      end
-
-      -- Use async scanner for network filesystem reliability
-      util.scan_directory_async(cwd, config, function(items)
-        for _, item in ipairs(items) do
-          cb(item)
-        end
-      end)
-    else
-      -- Use synchronous scanning (legacy behavior)
-      local items = util.scan_directory(cwd, config)
-
-      -- Add parent directory entry if not at root
-      if parent_entry then
-        table.insert(items, 1, parent_entry)
-      end
-
-      for _, item in ipairs(items) do
-        cb(item)
-      end
-    end
-  end
-end
-
----Create finder for fast file discovery across roots
----@param opts table
----@param roots string[]
----@param ctx table
----@return function
-function M.create_file_finder(opts, roots, ctx)
-  return function(cb)
-    local config = opts or {}
-    local scan_opts = {
-      hidden = config.hidden,
-      follow_symlinks = config.follow_symlinks,
-      respect_gitignore = config.respect_gitignore,
-      use_fd = config.use_fd,
-      use_rg = config.use_rg,
-      excludes = config.excludes,
-      git_status = config.git_status,
-    }
-
-    local scan_fn = scanner.build_scanner(scan_opts, roots)
-    local item_count = 0
-
-    local cancel_scan = scan_fn(function(file_path)
-      -- Create file item
-      local basename = vim.fs.basename(file_path)
-      local stat = uv.fs_stat(file_path)
-
-      cb {
-        file = file_path,
-        text = basename,
-        dir = false,
-        hidden = basename:sub(1, 1) == ".",
-        size = stat and stat.size or 0,
-        mtime = stat and stat.mtime and stat.mtime.sec or 0,
-        type = "file",
-        mode = stat and stat.mode or nil,
-      }
-
-      -- Smart auto-tuning batching for performance
-      item_count = item_count + 1
-
-      -- Auto-tune batch size and delay based on current count
-      local current_batch_size, delay
-      if item_count <= 100 then
-        current_batch_size, delay = 25, 16
-      elseif item_count <= 1000 then
-        current_batch_size, delay = 100, 32
-      else
-        current_batch_size, delay = 200, 64
-      end
-
-      if item_count % current_batch_size == 0 then
-        -- Use adaptive delay for UI updates
-        vim.defer_fn(function() end, delay)
-      end
-    end, function()
-      -- Scan complete
-    end)
-
-    -- Store cancel function on context for cleanup
-    if ctx and ctx.picker then
-      ctx.picker._cancel_scan = cancel_scan
-    end
-  end
-end
-
----Create the finder function for snacks picker (adaptive)
----@param opts table
----@param ctx table
----@return function
-function M.create_finder(opts, ctx)
-  -- Use file finder if we have multiple roots or fast discovery is enabled
-  local use_file_finder = opts.use_file_finder or (opts._roots and #opts._roots > 1)
-
-  if use_file_finder and opts._roots then
-    return M.create_file_finder(opts, opts._roots, ctx)
-  else
-    return M.create_directory_finder(opts, ctx)
-  end
-end
 
 ---Format item for display in picker
 ---@param item FileBrowserItem
@@ -344,21 +209,6 @@ function M.confirm(picker, item)
 
   -- Check if this should be treated as a directory
   local is_directory = item.dir
-
-  -- Network filesystem safety: double-check directory status if initially detected as file
-  --if not is_directory then
-  --  local stat = uv.fs_stat(item.file)
-  --  is_directory = stat and stat.type == "directory"
-  --end
-
-  ---- For symlinks, also check if they point to directories (when follow_symlinks is enabled)
-  --if not is_directory and item.type == "link" then
-  --  local picker_opts = (picker and picker.opts) or {}
-  --  if picker_opts.follow_symlinks then
-  --    local stat = uv.fs_stat(item.file)
-  --    is_directory = stat and stat.type == "directory"
-  --  end
-  --end
 
   if is_directory then
     -- Navigate to directory (without state management for backward compatibility)
@@ -1154,20 +1004,34 @@ function M._move_file(from, to)
   return success, err
 end
 
+---Whether a key is a printable sequence that would be typed as-is in the
+---filter input: plain characters (~, -, gr, ...) or <leader>-prefixed
+---@param key string
+---@return boolean
+local function is_printable_key(key)
+  if key:lower():find "^<leader>" then
+    return true
+  end
+  return not key:find("<", 1, true)
+end
+
 ---Convert keymap table to snacks picker format
+---
+---Printable keys default to normal mode only — binding them in insert mode
+---would make those characters untypeable in the filter input. Pass the
+---table form with an explicit `mode` to override.
 ---@param keymaps table<string, string|table>
 ---@return table
 function M.get_keymaps(keymaps)
   local result = {}
   for key, action in pairs(keymaps) do
+    local default_mode = is_printable_key(key) and "n" or { "n", "i" }
     if type(action) == "table" then
       -- action is a table with action name and optional mode
-      local action_name = action[1]
-      local mode = action.mode or { "n", "i" }
-      result[key] = { action_name, mode = mode }
+      result[key] = { action[1], mode = action.mode or default_mode }
     else
       -- action is a simple string
-      result[key] = { action, mode = { "n", "i" } }
+      result[key] = { action, mode = default_mode }
     end
   end
   return result

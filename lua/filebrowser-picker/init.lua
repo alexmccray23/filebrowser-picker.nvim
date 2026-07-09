@@ -43,14 +43,8 @@ function M.setup(user_opts)
     end
 
     if M.config.performance.refresh_batching then
-      local ok, perf_batch = pcall(require, "filebrowser-picker.perf_batch")
-      if ok then
-        perf_batch.install {
-          refresh_ms = M.config.performance.refresh_rate_ms or 16,
-        }
-      else
-        vim.notify("filebrowser-picker: Failed to load refresh batching module", vim.log.levels.WARN)
-      end
+      -- Deprecated: snacks' async finder batches updates natively (stub warns once)
+      require("filebrowser-picker.perf_batch").install()
     end
   end
 
@@ -223,43 +217,34 @@ function M.file_browser(opts)
       end,
     } or { preset = "default" },
 
-    win = {
-      input = {
-        keys = actions.get_keymaps(vim.tbl_extend("force", opts.keymaps or {}, {
-          ["gr"] = { "root_add_here", mode = "n" },
-          ["gR"] = { "root_add_path", mode = "n" },
-          ["<leader>wr"] = "root_pick_suggested",
-          ["<leader>wR"] = "root_remove",
-          ["<C-p>"] = "cycle_roots_prev",
-          ["<leader>rj"] = "root_jump", -- Quick root jump overlay
-          ["<leader>rh"] = "show_recent_dirs", -- Recent directories
-          ["<leader>rR"] = "show_recent_roots", -- Recent root configs
-        })),
-      },
-      list = {
-        keys = actions.get_keymaps(vim.tbl_extend("force", opts.keymaps or {}, {
-          ["gr"] = "root_add_here",
-          ["gR"] = "root_add_path",
-          ["<leader>wr"] = "root_pick_suggested",
-          ["<leader>wR"] = "root_remove",
-          ["<C-p>"] = "cycle_roots_prev",
-          ["<leader>rj"] = "root_jump", -- Quick root jump overlay
-          ["<leader>rh"] = "show_recent_dirs", -- Recent directories
-          ["<leader>rR"] = "show_recent_roots", -- Recent root configs
-        })),
-      },
-    },
+    win = (function()
+      -- Root-management keys. get_keymaps binds printable sequences
+      -- (g-/leader-prefixed) normal-mode only so typing in the filter input
+      -- is never intercepted. User keymaps take precedence over these.
+      local root_keys = {
+        ["gr"] = "root_add_here",
+        ["gR"] = "root_add_path",
+        ["<leader>wr"] = "root_pick_suggested",
+        ["<leader>wR"] = "root_remove",
+        ["<C-p>"] = "cycle_roots_prev",
+        ["<leader>rj"] = "root_jump", -- Quick root jump overlay
+        ["<leader>rh"] = "show_recent_dirs", -- Recent directories
+        ["<leader>rR"] = "show_recent_roots", -- Recent root configs
+      }
+      local keys = actions.get_keymaps(vim.tbl_extend("force", root_keys, opts.keymaps or {}))
+      return {
+        input = { keys = keys },
+        list = { keys = keys },
+      }
+    end)(),
 
-    on_close = function()
+    on_close = function(picker)
       -- Emit leave event
       local leave_callback = events.create_callback_wrapper(events.events.LEAVE, opts.on_leave)
       leave_callback()
 
-      -- Run cleanup
-      local cleanup = finder.create_cleanup_function()
-      if cleanup then
-        cleanup()
-      end
+      -- Tear down git watchers (snacks aborts the finder itself, cancelling scans)
+      finder.create_cleanup_function(state)(picker)
     end,
 
     -- Track directory changes for history and emit events

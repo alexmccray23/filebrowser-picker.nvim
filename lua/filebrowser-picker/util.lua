@@ -246,14 +246,18 @@ function M.scan_directory_async(dir, opts, callback)
     git.preload_status(dir, opts._git_refresh_callback, { suppress_cached_callback = true })
   end
 
-  -- Use fs_opendir + fs_readdir like oil.nvim for better network FS support
+  -- Use fs_opendir + fs_readdir like oil.nvim for better network FS support.
+  -- All callbacks here run in a fast (libuv) context: notifications must be
+  -- scheduled onto the main loop
   uv.fs_opendir(dir, function(open_err, fd)
     if open_err then
       if open_err:match "^ENOENT: no such file or directory" then
         -- If the directory doesn't exist, treat as success with empty results
         return callback {}
       else
-        notify.warn("Failed to scan directory: " .. dir .. " (" .. open_err .. ")")
+        vim.schedule(function()
+          notify.warn("Failed to scan directory: " .. dir .. " (" .. open_err .. ")")
+        end)
         return callback {}
       end
     end
@@ -262,13 +266,21 @@ function M.scan_directory_async(dir, opts, callback)
       uv.fs_readdir(fd, function(err, entries)
         if err then
           uv.fs_closedir(fd, function()
-            notify.warn("Error reading directory: " .. dir .. " (" .. err .. ")")
+            vim.schedule(function()
+              notify.warn("Error reading directory: " .. dir .. " (" .. err .. ")")
+            end)
             callback(items) -- Return what we have so far
           end)
           return
         elseif entries then
           -- Process entries in parallel with async stat calls
           local pending = #entries
+          if pending == 0 then
+            -- Defensive: an empty batch would otherwise stall the read loop,
+            -- since completion is only driven by per-entry callbacks
+            read_entries()
+            return
+          end
           local function complete_entry()
             pending = pending - 1
             if pending == 0 then

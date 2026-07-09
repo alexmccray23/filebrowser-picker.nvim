@@ -204,6 +204,43 @@ add("util.sort_items prioritizes directories and respects sort options", functio
   eq({ items[1].text, items[2].text, items[3].text }, { "dir", "b", "a" })
 end)
 
+add("util.scan_directory_async lists and sorts directory contents", function()
+  with_tmpdir(function(dir)
+    vim.fn.mkdir(dir .. "/sub", "p")
+    vim.fn.writefile({}, dir .. "/file.txt")
+    vim.fn.writefile({}, dir .. "/.hidden")
+
+    local results, done = nil, false
+    util.scan_directory_async(dir, { hidden = false, sort_by = "name" }, function(items)
+      results = items
+      done = true
+    end)
+    vim.wait(5000, function()
+      return done
+    end, 10)
+
+    ok(done, "async directory scan did not complete")
+    eq(#results, 2, "expected sub/ and file.txt only")
+    eq(results[1].text, "sub", "directories should sort first")
+    ok(results[1].dir, "sub should be marked as directory")
+    eq(results[2].text, "file.txt")
+    ok(not results[2].dir, "file.txt should not be a directory")
+  end)
+end)
+
+add("util.scan_directory_async treats missing directories as empty", function()
+  local results, done = nil, false
+  util.scan_directory_async("/definitely/missing/directory", { hidden = false }, function(items)
+    results = items
+    done = true
+  end)
+  vim.wait(5000, function()
+    return done
+  end, 10)
+  ok(done, "async scan of missing directory did not complete")
+  eq(results, {})
+end)
+
 add("util.get_git_root caches and clears lookups", function()
   with_tmpdir(function(dir)
     local git_dir = dir .. "/.git"
@@ -580,6 +617,201 @@ add("health.check reports dependency status", function()
     ok(vim.tbl_contains(warn_msgs, "No trash utility detected; deletions will be permanent unless `use_trash` is disabled"), "trash warning missing")
   end)
 end)
+
+-- ============================================================================
+-- Scanner tests
+-- ============================================================================
+
+local scanner = require "filebrowser-picker.scanner"
+
+---Create a small directory tree for scanner tests
+local function make_scanner_tree(dir)
+  vim.fn.mkdir(dir .. "/sub/nested", "p")
+  vim.fn.writefile({}, dir .. "/a.txt")
+  vim.fn.writefile({}, dir .. "/sub/b.txt")
+  vim.fn.writefile({}, dir .. "/sub/nested/c.txt")
+  vim.fn.writefile({}, dir .. "/.hidden.txt")
+end
+
+---Run a scanner to completion, returning found paths and completion flag
+local function run_scanner(scan_opts, roots)
+  local found, done = {}, false
+  local scan_fn = scanner.build_scanner(scan_opts, roots)
+  scan_fn(function(path)
+    table.insert(found, path)
+  end, function()
+    done = true
+  end)
+  vim.wait(10000, function()
+    return done
+  end, 10)
+  return found, done
+end
+
+---Scanner variants to test: uv always, rg/fd only when installed
+local function scanner_variants()
+  local variants = { { name = "uv", opts = { use_rg = false, use_fd = false } } }
+  if vim.fn.executable "rg" == 1 then
+    table.insert(variants, { name = "rg", opts = { use_rg = true, use_fd = false } })
+  end
+  if vim.fn.executable "fd" == 1 then
+    table.insert(variants, { name = "fd", opts = { use_rg = false, use_fd = true } })
+  end
+  return variants
+end
+
+for _, variant in ipairs(scanner_variants()) do
+  local base_opts = { hidden = false, respect_gitignore = true }
+
+  add(("scanner (%s) streams files and reports completion"):format(variant.name), function()
+    with_tmpdir(function(dir)
+      make_scanner_tree(dir)
+      local found, done = run_scanner(vim.tbl_extend("force", base_opts, variant.opts), { dir })
+      ok(done, variant.name .. " scanner did not complete")
+      local names = {}
+      for _, path in ipairs(found) do
+        ok(uv.fs_stat(path) ~= nil, "scanner returned non-existent path: " .. path)
+        names[vim.fs.basename(path)] = true
+      end
+      ok(names["a.txt"], "missing a.txt")
+      ok(names["b.txt"], "missing b.txt")
+      ok(names["c.txt"], "missing c.txt")
+      ok(not names[".hidden.txt"], "hidden file leaked into results")
+    end)
+  end)
+
+  add(("scanner (%s) survives chunked output without corrupting paths"):format(variant.name), function()
+    with_tmpdir(function(dir)
+      -- Enough long file names to exceed a single pipe read chunk, so paths
+      -- straddle chunk boundaries (regression test for line buffering)
+      local long = string.rep("x", 180)
+      local count = 500
+      for i = 1, count do
+        vim.fn.writefile({}, string.format("%s/%s-%04d.txt", dir, long, i))
+      end
+      local found, done = run_scanner(vim.tbl_extend("force", base_opts, variant.opts), { dir })
+      ok(done, variant.name .. " scanner did not complete")
+      eq(#found, count, variant.name .. " scanner dropped or split paths")
+      for _, path in ipairs(found) do
+        ok(uv.fs_stat(path) ~= nil, "scanner returned corrupt path: " .. path)
+      end
+    end)
+  end)
+end
+
+add("scanner (uv) handles symlink cycles without hanging", function()
+  with_tmpdir(function(dir)
+    vim.fn.mkdir(dir .. "/real", "p")
+    vim.fn.writefile({}, dir .. "/real/file.txt")
+    local link_ok = uv.fs_symlink(dir .. "/real", dir .. "/real/loop", { dir = true })
+    if not link_ok then
+      return -- filesystem without symlink support; nothing to test
+    end
+    local found, done = run_scanner({ hidden = false, respect_gitignore = true, use_rg = false, use_fd = false, follow_symlinks = true }, { dir })
+    ok(done, "uv scanner hung on symlink cycle")
+    local names = {}
+    for _, path in ipairs(found) do
+      names[vim.fs.basename(path)] = true
+    end
+    ok(names["file.txt"], "missing file.txt")
+  end)
+end)
+
+-- ============================================================================
+-- Keymap tests
+-- ============================================================================
+
+local actions = require "filebrowser-picker.actions"
+
+add("get_keymaps keeps printable keys out of insert mode", function()
+  local maps = actions.get_keymaps {
+    ["<CR>"] = "confirm",
+    ["<A-h>"] = "toggle_hidden",
+    ["~"] = "goto_home",
+    ["-"] = "goto_previous_dir",
+    ["gr"] = "root_add_here",
+    ["<leader>wr"] = "root_pick_suggested",
+    ["<C-x>"] = { "edit_split", mode = { "i" } },
+  }
+  -- Special-key sequences keep both modes
+  eq(maps["<CR>"], { "confirm", mode = { "n", "i" } })
+  eq(maps["<A-h>"], { "toggle_hidden", mode = { "n", "i" } })
+  -- Printable sequences must not intercept typing in the filter input
+  eq(maps["~"], { "goto_home", mode = "n" })
+  eq(maps["-"], { "goto_previous_dir", mode = "n" })
+  eq(maps["gr"], { "root_add_here", mode = "n" })
+  eq(maps["<leader>wr"], { "root_pick_suggested", mode = "n" })
+  -- Explicit mode always wins
+  eq(maps["<C-x>"], { "edit_split", mode = { "i" } })
+end)
+
+add("default keymaps bind printable keys normal-mode only", function()
+  local config_mod = require "filebrowser-picker.config"
+  local maps = actions.get_keymaps(config_mod.defaults.keymaps)
+  for _, key in ipairs { "~", "-", "=" } do
+    eq(maps[key].mode, "n", key .. " must not be mapped in insert mode")
+  end
+end)
+
+-- ============================================================================
+-- Git status tests
+-- ============================================================================
+
+local git = require "filebrowser-picker.git"
+
+---Await git.get_status for a path
+local function git_status_for(path)
+  local result, got = nil, false
+  git.get_status(path, function(status)
+    result = status
+    got = true
+  end)
+  vim.wait(5000, function()
+    return got
+  end, 10)
+  ok(got, "git.get_status never called back for " .. path)
+  return result
+end
+
+if vim.fn.executable "git" == 1 then
+  add("git.get_status classifies porcelain -z records including renames", function()
+    with_tmpdir(function(dir)
+      local function run_git(args)
+        local cmd = { "git", "-C", dir, "-c", "commit.gpgsign=false" }
+        local out = vim.fn.system(vim.list_extend(cmd, args))
+        eq(vim.v.shell_error, 0, "git failed: " .. table.concat(args, " ") .. "\n" .. out)
+      end
+
+      run_git { "init", "-q" }
+      run_git { "config", "user.email", "test@example.com" }
+      run_git { "config", "user.name", "test" }
+
+      vim.fn.writefile({ "a" }, dir .. "/committed.txt")
+      vim.fn.writefile({ "b" }, dir .. "/old.txt")
+      run_git { "add", "." }
+      run_git { "commit", "-q", "-m", "init" }
+
+      vim.fn.writefile({ "changed" }, dir .. "/committed.txt") -- " M" -> modified
+      vim.fn.writefile({ "c" }, dir .. "/staged.txt")
+      run_git { "add", "staged.txt" }
+      vim.fn.writefile({ "c", "more" }, dir .. "/staged.txt") -- "AM" combo -> modified
+      run_git { "mv", "old.txt", "new.txt" } -- "R " -> renamed (`XY new\0old\0` in -z output)
+      vim.fn.writefile({}, dir .. "/untracked.txt") -- "??" -> untracked
+
+      -- get_git_root realpaths the repo root, so query with resolved paths
+      local real = uv.fs_realpath(dir) or dir
+
+      eq(git_status_for(real .. "/committed.txt"), "modified")
+      eq(git_status_for(real .. "/staged.txt"), "modified", "AM combo should classify via worktree column")
+      eq(git_status_for(real .. "/new.txt"), "renamed")
+      eq(git_status_for(real .. "/untracked.txt"), "untracked")
+      -- The rename's old-path field must not be parsed as a record of its own
+      eq(git_status_for(real .. "/old.txt"), nil, "rename old-path field leaked into status map")
+
+      git.invalidate_cache()
+    end)
+  end)
+end
 
 -- ============================================================================
 -- Runner

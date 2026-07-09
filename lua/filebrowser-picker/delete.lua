@@ -290,8 +290,10 @@ function M.delete_items(selected_items, opts, on_complete)
       -- Cancel
       return
     elseif idx == 2 then
-      -- Main action (trash/delete files only)
-      perform_deletion "files_only"
+      -- Main action. Trash handles directories natively, so nothing may be
+      -- skipped; "files_only" only applies to permanent filesystem deletion
+      local using_trash = opts.use_trash and find_trash_cmd() ~= nil
+      perform_deletion(using_trash and "recursive" or "files_only")
     elseif idx == 3 then
       -- Recursive deletion (only shown for permanent deletion with non-empty dirs)
       vim.ui.input({
