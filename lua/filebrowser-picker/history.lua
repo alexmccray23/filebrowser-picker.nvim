@@ -6,6 +6,16 @@ local uv = vim.uv or vim.loop
 -- Default history settings
 local DEFAULT_HISTORY_FILE = vim.fn.stdpath "data" .. "/filebrowser-picker/history"
 local DEFAULT_MAX_ENTRIES = 50
+local FLUSH_DELAY_MS = 1000
+
+-- In-memory session state per history file. Directory changes only touch
+-- this table; disk writes happen on a debounced timer (and on VimLeavePre),
+-- so navigation never does file I/O. At flush time the session is merged
+-- with freshly-read disk contents, so concurrent Neovim instances don't
+-- clobber each other's entries.
+---@type table<string, {history: table, dirty: boolean, timer: uv.uv_timer_t?}>
+local sessions = {}
+local leave_autocmd_registered = false
 
 ---Ensure history directory exists
 ---@param history_file string Path to history file
@@ -33,12 +43,10 @@ local function ensure_history_dir(history_file)
   return true
 end
 
----Load history from file
----@param history_file? string Path to history file (default: standard location)
+---Read history state from disk (never consults the in-memory session)
+---@param history_file string Path to history file
 ---@return table history_data
-function M.load_history(history_file)
-  history_file = history_file or DEFAULT_HISTORY_FILE
-
+local function read_history_file(history_file)
   local history = {
     last_dir = nil,
     recent_dirs = {},
@@ -66,6 +74,139 @@ function M.load_history(history_file)
   end
 
   return history
+end
+
+---Get (or create) the in-memory session for a history file
+---@param history_file? string
+---@return {history: table, dirty: boolean, timer: uv.uv_timer_t?} session
+---@return string history_file Resolved history file path
+local function session_for(history_file)
+  history_file = history_file or DEFAULT_HISTORY_FILE
+  local session = sessions[history_file]
+  if not session then
+    session = { history = read_history_file(history_file), dirty = false, timer = nil }
+    sessions[history_file] = session
+
+    -- Make sure pending entries survive :qa even within the debounce window
+    if not leave_autocmd_registered then
+      leave_autocmd_registered = true
+      vim.api.nvim_create_autocmd("VimLeavePre", {
+        group = vim.api.nvim_create_augroup("filebrowser-picker.history", { clear = true }),
+        callback = function()
+          M.flush_all()
+        end,
+      })
+    end
+  end
+  return session, history_file
+end
+
+---Merge the session's history into freshly-read disk state.
+---Disk-only recent_dirs keep their order ahead of this session's entries
+---(ours are the most recently touched here); roots_history is a union by
+---key where the newest timestamp wins.
+---@param disk table
+---@param ours table
+---@return table merged
+local function merge_histories(disk, ours)
+  local merged = {
+    last_dir = ours.last_dir or disk.last_dir,
+    recent_dirs = {},
+    roots_history = {},
+  }
+
+  local ours_dirs = {}
+  for _, dir in ipairs(ours.recent_dirs or {}) do
+    ours_dirs[dir] = true
+  end
+  for _, dir in ipairs(disk.recent_dirs or {}) do
+    if not ours_dirs[dir] then
+      table.insert(merged.recent_dirs, dir)
+    end
+  end
+  vim.list_extend(merged.recent_dirs, ours.recent_dirs or {})
+
+  local roots_by_key = {}
+  for _, list in ipairs { disk.roots_history or {}, ours.roots_history or {} } do
+    for _, entry in ipairs(list) do
+      local key = entry.key or table.concat(entry.roots or {}, "|")
+      local existing = roots_by_key[key]
+      if not existing or (entry.timestamp or 0) >= (existing.timestamp or 0) then
+        roots_by_key[key] = entry
+      end
+    end
+  end
+  for _, entry in pairs(roots_by_key) do
+    table.insert(merged.roots_history, entry)
+  end
+  table.sort(merged.roots_history, function(a, b)
+    return (a.timestamp or 0) < (b.timestamp or 0)
+  end)
+  while #merged.roots_history > 20 do
+    table.remove(merged.roots_history, 1)
+  end
+
+  return merged
+end
+
+---Schedule a debounced flush for a history file's session
+---@param history_file string
+local function schedule_flush(history_file)
+  local session = sessions[history_file]
+  if not session then
+    return
+  end
+  session.dirty = true
+  if not session.timer then
+    session.timer = uv.new_timer()
+  end
+  if session.timer then
+    session.timer:stop()
+    session.timer:start(FLUSH_DELAY_MS, 0, function()
+      vim.schedule(function()
+        M.flush(history_file)
+      end)
+    end)
+  else
+    -- No timer available; write through rather than lose the entry
+    M.flush(history_file)
+  end
+end
+
+---Write a session's pending changes to disk (merging with disk contents)
+---@param history_file? string Path to history file
+---@return boolean success (true when nothing was pending)
+function M.flush(history_file)
+  history_file = history_file or DEFAULT_HISTORY_FILE
+  local session = sessions[history_file]
+  if not session or not session.dirty then
+    return true
+  end
+
+  local merged = merge_histories(read_history_file(history_file), session.history)
+  session.history = merged
+  session.dirty = false
+  return M.save_history(merged, history_file)
+end
+
+---Flush all pending history sessions (used on VimLeavePre)
+function M.flush_all()
+  for history_file in pairs(sessions) do
+    M.flush(history_file)
+  end
+end
+
+---Load history: the live in-memory state when this session has one,
+---otherwise read from file
+---@param history_file? string Path to history file (default: standard location)
+---@return table history_data
+function M.load_history(history_file)
+  history_file = history_file or DEFAULT_HISTORY_FILE
+  local session = sessions[history_file]
+  if session then
+    return vim.deepcopy(session.history)
+  end
+  return read_history_file(history_file)
 end
 
 ---Save history to file
@@ -105,7 +246,7 @@ function M.save_history(history, history_file)
   return true
 end
 
----Add directory to history
+---Add directory to history (memory only; persisted by the debounced flush)
 ---@param dir string Directory path to add
 ---@param history_file? string Path to history file
 function M.add_to_history(dir, history_file)
@@ -116,7 +257,8 @@ function M.add_to_history(dir, history_file)
   -- Normalize path
   dir = vim.fn.fnamemodify(dir, ":p"):gsub("/$", "")
 
-  local history = M.load_history(history_file)
+  local session, file = session_for(history_file)
+  local history = session.history
 
   -- Update last directory
   history.last_dir = dir
@@ -134,8 +276,7 @@ function M.add_to_history(dir, history_file)
   -- Add to end (most recent)
   table.insert(history.recent_dirs, dir)
 
-  -- Save updated history
-  M.save_history(history, history_file)
+  schedule_flush(file)
 end
 
 ---Get last directory from history
@@ -178,7 +319,7 @@ function M.get_recent_dirs(history_file, limit)
   return recent
 end
 
----Add roots configuration to history
+---Add roots configuration to history (memory only; persisted by the debounced flush)
 ---@param roots string[] Root directories
 ---@param history_file? string Path to history file
 function M.add_roots_to_history(roots, history_file)
@@ -186,7 +327,8 @@ function M.add_roots_to_history(roots, history_file)
     return
   end
 
-  local history = M.load_history(history_file)
+  local session, file = session_for(history_file)
+  local history = session.history
   history.roots_history = history.roots_history or {}
 
   -- Create a key for this roots configuration
@@ -215,7 +357,7 @@ function M.add_roots_to_history(roots, history_file)
     table.remove(history.roots_history, 1)
   end
 
-  M.save_history(history, history_file)
+  schedule_flush(file)
 end
 
 ---Get recent roots configurations from history
@@ -255,11 +397,22 @@ function M.get_recent_roots(history_file, limit)
   return recent
 end
 
----Clear history
+---Clear history (drops the in-memory session and deletes the file)
 ---@param history_file? string Path to history file
 ---@return boolean success
 function M.clear_history(history_file)
   history_file = history_file or DEFAULT_HISTORY_FILE
+
+  local session = sessions[history_file]
+  if session then
+    if session.timer then
+      pcall(function()
+        session.timer:stop()
+        session.timer:close()
+      end)
+    end
+    sessions[history_file] = nil
+  end
 
   local ok, err = pcall(vim.fn.delete, history_file)
   if not ok and err ~= 0 then

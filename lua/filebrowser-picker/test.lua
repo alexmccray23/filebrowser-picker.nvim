@@ -287,6 +287,54 @@ add("history.add_to_history maintains recency order", function()
     local recent = history.get_recent_dirs(history_file, 5)
     eq(recent[1], a)
     eq(recent[2], b)
+
+    history.clear_history(history_file) -- cancel the pending flush timer
+  end)
+end)
+
+add("history writes are debounced then flushed to disk", function()
+  with_tmpdir(function(dir)
+    local history_file = dir .. "/history.json"
+    local a = dir .. "/a"
+    vim.fn.mkdir(a, "p")
+
+    history.add_to_history(a, history_file)
+    eq(vim.fn.filereadable(history_file), 0, "write should be debounced, not immediate")
+
+    -- The debounce timer must land the write without an explicit flush
+    local flushed = vim.wait(4000, function()
+      return vim.fn.filereadable(history_file) == 1
+    end, 50)
+    ok(flushed, "debounced flush never wrote the file")
+
+    local data = vim.json.decode(table.concat(vim.fn.readfile(history_file), "\n"))
+    eq(data.last_dir, a)
+    eq(data.recent_dirs, { a })
+
+    history.clear_history(history_file)
+  end)
+end)
+
+add("history flush merges entries from other instances", function()
+  with_tmpdir(function(dir)
+    local history_file = dir .. "/history.json"
+    local a = dir .. "/a"
+    local c = dir .. "/c"
+    vim.fn.mkdir(a, "p")
+    vim.fn.mkdir(c, "p")
+
+    history.add_to_history(a, history_file)
+
+    -- Simulate another Neovim instance writing its history in the meantime
+    vim.fn.writefile({ vim.json.encode { last_dir = c, recent_dirs = { c }, roots_history = {} } }, history_file)
+
+    ok(history.flush(history_file), "flush failed")
+
+    local data = vim.json.decode(table.concat(vim.fn.readfile(history_file), "\n"))
+    eq(data.recent_dirs, { c, a }, "other instance's entry was clobbered")
+    eq(data.last_dir, a)
+
+    history.clear_history(history_file)
   end)
 end)
 
