@@ -221,6 +221,29 @@ local function fetch_git_status(root_path, callback)
   end)
 end
 
+---Look up a path's status with directory-level fallback: git reports
+---untracked/ignored directories as single `dir/` records without listing
+---their contents, so both the directory item itself and paths inside it
+---inherit that entry
+---@param status_map table<string, string>
+---@param relative_path string
+---@return string|nil
+local function lookup_status(status_map, relative_path)
+  local status = status_map[relative_path]
+  if status then
+    return status
+  end
+  local prefix = ""
+  for part in relative_path:gmatch "[^/]+" do
+    prefix = prefix .. part .. "/"
+    local dir_status = status_map[prefix]
+    if dir_status then
+      return dir_status
+    end
+  end
+  return nil
+end
+
 ---Check if git index has changed since last cache
 ---@param git_root string Git repository root
 ---@return boolean changed Whether index has changed
@@ -263,7 +286,7 @@ function M.get_status(file_path, callback)
   local cache_valid = cached and (now - cached.timestamp) < CACHE_TTL and not has_index_changed(root.key)
 
   if cache_valid then
-    callback(cached.status_map[relative_path])
+    callback(lookup_status(cached.status_map, relative_path))
     return
   end
 
@@ -271,7 +294,7 @@ function M.get_status(file_path, callback)
   -- so hand the result back on the main loop
   fetch_git_status(root.key, function(status_map)
     vim.schedule(function()
-      callback(status_map[relative_path])
+      callback(lookup_status(status_map, relative_path))
     end)
   end)
 end
@@ -296,7 +319,7 @@ function M.get_status_sync(file_path)
   end
 
   local relative_path = file_path:sub(#root.prefix + 2) -- Remove root/ prefix
-  return cached.status_map[relative_path]
+  return lookup_status(cached.status_map, relative_path)
 end
 
 ---Invalidate git cache for a specific root or all roots

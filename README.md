@@ -8,7 +8,7 @@ Yet another file browser for Neovim, providing telescope-file-browser.nvim's fun
 - 📁 **Persistent directory navigation** like telescope-file-browser
 - 🌳 **Multi-root support** with dynamic workspace management
 - ⚡ **High-performance file discovery** using ripgrep, fd, or fallback scanning
-- 📝 **Cross-platform file operations**: create, rename, move, copy, delete using libuv with multi-file selection support
+- 📝 **Robust file operations**: create, rename, move, copy, delete using libuv with multi-file selection support (Linux/macOS)
 - 🛡️ **Safe deletion** with trash support and configurable confirmation levels
 - 👁️ **Hidden files toggle**
 - 🔄 **Root cycling** and smart workspace discovery
@@ -252,6 +252,8 @@ require("filebrowser-picker").setup({
   
   -- Enable fast file discovery across roots (auto-detected by default)
   use_file_finder = nil,  -- true for multiple roots, false for single root
+  search_all_roots = true, -- File finder scans all roots at once (false: active root only)
+  max_depth = 32,          -- Maximum directory depth for file discovery
   
   -- File discovery tool preferences  
   use_rg = true,
@@ -659,9 +661,9 @@ The project includes comprehensive tooling for development:
 - **Selene**: Lua linting with `selene.toml` configuration
 - **GitHub Actions**: Automated CI running `stylua --check` and selene linting
 
-### Cross-Platform File Operations
+### File Operations via libuv
 
-All file operations (move, copy, delete) use libuv for cross-platform reliability:
+All file operations (move, copy, delete) use libuv for reliability (Unix-like systems; Windows is not supported):
 - `uv.fs_rename()` for file moves (instead of `os.rename`)
 - `uv.fs_copyfile()` for file copying
 - Recursive directory copying with proper error handling

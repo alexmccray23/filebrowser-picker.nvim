@@ -3,19 +3,7 @@ local M = {}
 
 local uv = vim.uv or vim.loop
 local notify = require "filebrowser-picker.notify"
-
--- Cache for executable checks
-local executable_cache = {}
-
----Check if a command is available in PATH
----@param cmd string Command name
----@return boolean
-local function has_executable(cmd)
-  if executable_cache[cmd] == nil then
-    executable_cache[cmd] = vim.fn.executable(cmd) == 1
-  end
-  return executable_cache[cmd]
-end
+local has_executable = require("filebrowser-picker.util").has_executable
 
 ---Find available trash command (also used by health.lua so the health
 ---check reflects exactly what deletion will do)

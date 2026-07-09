@@ -43,6 +43,7 @@ function M.start_scanner(opts, state, ctx, setup_git_callback)
     use_rg = opts.use_rg,
     excludes = opts.excludes,
     git_status = opts.git_status,
+    max_depth = opts.max_depth,
   }
 
   -- Add refresh callback for git status updates in file finder mode only on non-initial calls

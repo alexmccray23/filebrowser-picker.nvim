@@ -283,16 +283,6 @@ function M.open_at(path, opts)
   return M.file_browser(opts)
 end
 
----Add a root to the current picker (if one is open)
----@param path string Directory path to add as root
----@return boolean success Whether the root was added successfully
-function M.add_root(path)
-  -- This would need to be implemented with picker state management
-  -- For now, we'll focus on the other API functions
-  vim.notify("add_root() requires an active picker session", vim.log.levels.WARN)
-  return false
-end
-
 ---Toggle hidden files visibility (global config)
 ---@param show? boolean Optional explicit state, otherwise toggles current
 function M.toggle_hidden(show)
@@ -306,15 +296,6 @@ function M.toggle_hidden(show)
   -- For now, just update the global config
   local status = M.config.hidden and "shown" or "hidden"
   vim.notify("Hidden files are now " .. status .. " (affects new pickers)", vim.log.levels.INFO)
-end
-
----Refresh the current picker (if one is open)
----@return boolean success Whether a picker was refreshed
-function M.refresh()
-  -- This would need picker state management to work
-  -- For now, we'll provide a basic implementation
-  vim.notify("refresh() requires an active picker session", vim.log.levels.WARN)
-  return false
 end
 
 return M

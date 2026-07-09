@@ -18,6 +18,8 @@ local util = require "filebrowser-picker.util"
 ---@field git_status? boolean Show git status icons (default: true)
 ---@field git_status_hl? table Git status highlight groups (default: see below)
 ---@field use_file_finder? boolean Use fast file discovery across all roots (default: false for single root, true for multiple roots)
+---@field search_all_roots? boolean In file finder mode, scan all roots at once instead of only the active one (default: true)
+---@field max_depth? number Maximum directory depth for file discovery scanners (default: 32)
 ---@field async_directory_scan? boolean Use async directory scanning for network filesystem reliability (default: true)
 ---@field use_fd? boolean Enable fd for file discovery (default: true)
 ---@field use_rg? boolean Enable ripgrep for file discovery (default: true)
@@ -75,6 +77,8 @@ M.defaults = {
     copied = "Special",
   },
   use_file_finder = nil, -- Auto-detect based on roots
+  search_all_roots = true,
+  max_depth = 32,
   async_directory_scan = true, -- Use async scanning for network FS reliability
   use_fd = true,
   use_rg = true,

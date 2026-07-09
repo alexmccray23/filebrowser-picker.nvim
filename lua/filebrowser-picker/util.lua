@@ -82,6 +82,24 @@ end
 ---@field mtime number Last modified time
 ---@field type string File type (file, directory, symlink)
 
+-- Shared executable-availability cache (used by scanner and delete)
+local executable_cache = {}
+
+---Check if a binary is available in PATH (cached for the session)
+---@param bin string
+---@return boolean
+function M.has_executable(bin)
+  if executable_cache[bin] == nil then
+    executable_cache[bin] = vim.fn.executable(bin) == 1
+  end
+  return executable_cache[bin]
+end
+
+---Clear the executable cache (used by tests that stub vim.fn.executable)
+function M.clear_executable_cache()
+  executable_cache = {}
+end
+
 ---Check if a path is a directory
 ---@param path string
 ---@return boolean
@@ -343,7 +361,7 @@ function M.scan_directory_async(dir, opts, callback)
     end
 
     read_entries()
-  end, 10000) -- 10 second timeout like oil.nvim
+  end, 10000) -- entries per fs_readdir batch (like oil.nvim), not a timeout
 end
 
 ---Scan directory and return items (synchronous version kept for compatibility)
@@ -399,7 +417,7 @@ function M.scan_directory(dir, opts)
         dir = is_dir,
         hidden = hidden,
         size = stat.size or 0,
-        mtime = stat.mtime.sec or 0,
+        mtime = stat.mtime and stat.mtime.sec or 0,
         type = actual_type,
         mode = stat.mode,
       })

@@ -93,6 +93,8 @@ add("config.setup merges defaults", function()
   ok(current.performance.ui_optimizations, "ui_optimizations not set")
   eq(current.performance.refresh_batching, false, "default batching flag changed")
   eq(current.keymaps["<CR>"], "confirm", "default keymaps lost")
+  eq(current.max_depth, 32, "default max_depth missing")
+  eq(current.search_all_roots, true, "default search_all_roots missing")
   config.setup()
 end)
 
@@ -648,13 +650,14 @@ add("health.check reports dependency status", function()
 
     local recorder = with_health_recorder(function()
       with_overrides(overrides, function()
-        -- Reload health and delete so their executable caches see the stub
+        -- Reload health and clear the shared executable cache so the
+        -- stubbed vim.fn.executable is what actually gets consulted
         package.loaded["filebrowser-picker.health"] = nil
-        package.loaded["filebrowser-picker.delete"] = nil
+        util.clear_executable_cache()
         local health = require "filebrowser-picker.health"
         health.check()
         package.loaded["filebrowser-picker.health"] = nil
-        package.loaded["filebrowser-picker.delete"] = nil
+        util.clear_executable_cache()
       end)
     end)
 
@@ -722,6 +725,7 @@ for _, variant in ipairs(scanner_variants()) do
       local names = {}
       for _, path in ipairs(found) do
         ok(uv.fs_stat(path) ~= nil, "scanner returned non-existent path: " .. path)
+        ok(not path:find("/./", 1, true), "scanner leaked a ./ segment into: " .. path)
         names[vim.fs.basename(path)] = true
       end
       ok(names["a.txt"], "missing a.txt")
@@ -801,9 +805,11 @@ add("health.check does not report disabled missing tools as available", function
     local recorder = with_health_recorder(function()
       with_overrides(overrides, function()
         package.loaded["filebrowser-picker.health"] = nil
+        util.clear_executable_cache()
         local health = require "filebrowser-picker.health"
         health.check()
         package.loaded["filebrowser-picker.health"] = nil
+        util.clear_executable_cache()
       end)
     end)
 
@@ -845,6 +851,30 @@ add("get_keymaps keeps printable keys out of insert mode", function()
   eq(maps["<leader>wr"], { "root_pick_suggested", mode = "n" })
   -- Explicit mode always wins
   eq(maps["<C-x>"], { "edit_split", mode = { "i" } })
+end)
+
+add("yank writes the unnamed register; paste reads it back", function()
+  with_tmpdir(function(dir)
+    local file_a = dir .. "/a.txt"
+    vim.fn.writefile({}, file_a)
+
+    local saved_unnamed = vim.fn.getreg '"'
+    local picker = {
+      selected = function()
+        return { { file = file_a, text = "a.txt" } }
+      end,
+      list = { set_selected = function() end },
+    }
+
+    actions.yank(picker)
+    eq(vim.fn.getreg '"', file_a .. "\n", "unnamed register should hold the yanked path")
+
+    -- paste's register scan must find the same existing path
+    local files = actions._register_files '"'
+    eq(files, { file_a })
+
+    vim.fn.setreg('"', saved_unnamed)
+  end)
 end)
 
 add("default keymaps bind printable keys normal-mode only", function()
@@ -899,6 +929,11 @@ if vim.fn.executable "git" == 1 then
       vim.fn.writefile({ "c", "more" }, dir .. "/staged.txt") -- "AM" combo -> modified
       run_git { "mv", "old.txt", "new.txt" } -- "R " -> renamed (`XY new\0old\0` in -z output)
       vim.fn.writefile({}, dir .. "/untracked.txt") -- "??" -> untracked
+      vim.fn.mkdir(dir .. "/newdir", "p") -- reported as single "?? newdir/" record
+      vim.fn.writefile({}, dir .. "/newdir/inner.txt")
+      vim.fn.writefile({ "ignored_dir/" }, dir .. "/.gitignore") -- "!! ignored_dir/" record
+      vim.fn.mkdir(dir .. "/ignored_dir", "p")
+      vim.fn.writefile({}, dir .. "/ignored_dir/junk.txt")
 
       -- get_git_root realpaths the repo root, so query with resolved paths
       local real = uv.fs_realpath(dir) or dir
@@ -907,6 +942,11 @@ if vim.fn.executable "git" == 1 then
       eq(git_status_for(real .. "/staged.txt"), "modified", "AM combo should classify via worktree column")
       eq(git_status_for(real .. "/new.txt"), "renamed")
       eq(git_status_for(real .. "/untracked.txt"), "untracked")
+      -- Directory-level records badge the directory item and its contents
+      eq(git_status_for(real .. "/newdir"), "untracked", "untracked dir should badge from its dir/ record")
+      eq(git_status_for(real .. "/newdir/inner.txt"), "untracked", "file inside untracked dir should inherit")
+      eq(git_status_for(real .. "/ignored_dir"), "ignored", "ignored dir should badge from its dir/ record")
+      eq(git_status_for(real .. "/ignored_dir/junk.txt"), "ignored", "file inside ignored dir should inherit")
       -- The rename's old-path field must not be parsed as a record of its own
       eq(git_status_for(real .. "/old.txt"), nil, "rename old-path field leaked into status map")
 

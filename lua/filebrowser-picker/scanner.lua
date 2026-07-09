@@ -2,17 +2,7 @@
 local M = {}
 
 local uv = vim.uv or vim.loop
-
----Check if a binary is available (cached for performance)
----@param bin string
----@return boolean
-local executable_cache = {}
-local function has_executable(bin)
-  if executable_cache[bin] == nil then
-    executable_cache[bin] = vim.fn.executable(bin) == 1
-  end
-  return executable_cache[bin]
-end
+local has_executable = require("filebrowser-picker.util").has_executable
 
 ---Spawn a process and stream output line by line
 ---@param cmd string
@@ -157,10 +147,8 @@ local function build_fd_scanner(opts, roots)
     local finished = false
 
     for _, root in ipairs(roots) do
-      local args = vim.deepcopy(base_args)
-      table.insert(args, ".")
-
-      local cancel = spawn_streaming("fd", args, function(line)
+      -- No positional args: fd searches the cwd (the root) by default
+      local cancel = spawn_streaming("fd", base_args, function(line)
         if not finished then
           -- fd outputs relative paths from the root, make them absolute
           local full_path = vim.fs.joinpath(root, line)
@@ -225,10 +213,9 @@ local function build_rg_scanner(opts, roots)
     local finished = false
 
     for _, root in ipairs(roots) do
-      local args = vim.deepcopy(base_args)
-      table.insert(args, ".")
-
-      local cancel = spawn_streaming("rg", args, function(line)
+      -- No positional path arg: rg searches the cwd (the root) by default,
+      -- and an explicit "." would prefix every output line with "./"
+      local cancel = spawn_streaming("rg", base_args, function(line)
         if not finished then
           -- rg outputs relative paths from the root, make them absolute
           local full_path = vim.fs.joinpath(root, line)

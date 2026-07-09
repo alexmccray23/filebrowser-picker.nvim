@@ -677,8 +677,11 @@ function M.yank(picker)
   end, selected_items)
   local value = table.concat(paths, "\n")
 
-  -- Store in default register and clipboard
-  vim.fn.setreg(vim.v.register or "+", value, "l")
+  -- Store in the unnamed register, and the system clipboard when a
+  -- provider is available (vim.v.register defaults to '"', so the old
+  -- `vim.v.register or "+"` never actually reached the clipboard)
+  vim.fn.setreg('"', value, "l")
+  pcall(vim.fn.setreg, "+", value, "l")
 
   -- Clear selection and notify
   picker.list:set_selected()
@@ -686,13 +689,26 @@ function M.yank(picker)
   notify.success("Yanked " .. #selected_items .. " " .. item_word)
 end
 
+---Read a register and filter its lines down to existing paths
+---@param reg string Register name
+---@return string[] files
+function M._register_files(reg)
+  local ok, content = pcall(vim.fn.getreg, reg)
+  local files = vim.split(ok and content or "", "\n", { plain = true })
+  return vim.tbl_filter(function(file)
+    return file ~= "" and (vim.fn.filereadable(file) == 1 or vim.fn.isdirectory(file) == 1)
+  end, files)
+end
+
 ---Action: Paste files from register to current directory
 ---@param picker any
 function M.paste(picker)
-  local files = vim.split(vim.fn.getreg(vim.v.register or "+") or "", "\n", { plain = true })
-  files = vim.tbl_filter(function(file)
-    return file ~= "" and (vim.fn.filereadable(file) == 1 or vim.fn.isdirectory(file) == 1)
-  end, files)
+  -- Prefer the unnamed register (what yank writes); fall back to the
+  -- system clipboard for paths copied outside Neovim
+  local files = M._register_files '"'
+  if #files == 0 then
+    files = M._register_files "+"
+  end
 
   if #files == 0 then
     notify.warn "No files in register to paste"
