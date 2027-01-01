@@ -3,12 +3,10 @@ local M = {}
 
 local uv = vim.uv or vim.loop
 
--- Cache for git status results (keyed by git root realpath)
+-- Last known status map per repo (keyed by git root realpath). Shown right away
+-- while a fresh one loads; there is no expiry check because editing a file
+-- changes nothing under .git that could reveal the cache is stale.
 local git_cache = {}
-local CACHE_TTL = 15 * 60 * 1000 -- 15 minutes in milliseconds
-
--- Cache for .git/index mtime to invalidate cache efficiently
-local index_mtime_cache = {}
 
 -- Git status mappings from porcelain format (common exact codes)
 local STATUS_CODES = {
@@ -153,7 +151,7 @@ end
 
 ---Get git status for a directory (async)
 ---@param root_path string Git repository root path
----@param callback function(status_map: table<string, string>)
+---@param callback function(status_map: table<string, string>) Runs in a fast (libuv) context
 local function fetch_git_status(root_path, callback)
   local stdout = uv.new_pipe(false)
   local chunks = {}
@@ -171,10 +169,7 @@ local function fetch_git_status(root_path, callback)
       local status_map = parse_git_status(table.concat(chunks))
 
       -- Cache the results
-      git_cache[root_path] = {
-        status_map = status_map,
-        timestamp = uv.now(),
-      }
+      git_cache[root_path] = status_map
 
       callback(status_map)
     else
@@ -189,6 +184,7 @@ local function fetch_git_status(root_path, callback)
     cwd = root_path,
     args = {
       "--no-pager",
+      "--no-optional-locks", -- never write the index: it would block the user's git and trigger our watcher
       "status",
       "--porcelain=v1",
       "--ignored=matching",
@@ -221,6 +217,38 @@ local function fetch_git_status(root_path, callback)
   end)
 end
 
+-- Status fetches in progress per repo; `queued` holds callbacks that arrived
+-- meanwhile and need a run of their own
+---@type table<string, { queued?: function[] }>
+local running = {}
+
+---Fetch fresh status with at most one git process per repo. Requests made
+---while one is running share a single follow-up run, since the running one may
+---have already read past the change they are about.
+---@param root string Git repository root path
+---@param callbacks function[] Each called on the main loop with the status map
+local function refresh_status(root, callbacks)
+  local job = running[root]
+  if job then
+    job.queued = vim.list_extend(job.queued or {}, callbacks)
+    return
+  end
+
+  job = {}
+  running[root] = job
+  fetch_git_status(root, function(status_map)
+    running[root] = nil
+    vim.schedule(function()
+      for _, callback in ipairs(callbacks) do
+        callback(status_map)
+      end
+    end)
+    if job.queued then
+      refresh_status(root, job.queued)
+    end
+  end)
+end
+
 ---Look up a path's status with directory-level fallback: git reports
 ---untracked/ignored directories as single `dir/` records without listing
 ---their contents, so both the directory item itself and paths inside it
@@ -244,28 +272,7 @@ local function lookup_status(status_map, relative_path)
   return nil
 end
 
----Check if git index has changed since last cache
----@param git_root string Git repository root
----@return boolean changed Whether index has changed
-local function has_index_changed(git_root)
-  local index_path = git_root .. "/.git/index"
-  local stat = uv.fs_stat(index_path)
-  if not stat then
-    return false -- No index file, consider unchanged
-  end
-
-  local current_mtime = stat.mtime.sec
-  local cached_mtime = index_mtime_cache[git_root]
-
-  if cached_mtime ~= current_mtime then
-    index_mtime_cache[git_root] = current_mtime
-    return true
-  end
-
-  return false
-end
-
----Get git status for a file or directory
+---Get up-to-date git status for a file or directory
 ---@param file_path string Absolute path to file
 ---@param callback function(status: string|nil)
 function M.get_status(file_path, callback)
@@ -278,48 +285,25 @@ function M.get_status(file_path, callback)
   -- Relative paths are computed against the unresolved prefix so lookups
   -- work when the repo is browsed through a symlinked path
   local relative_path = file_path:sub(#root.prefix + 2)
-
-  local cached = git_cache[root.key]
-  local now = uv.now()
-
-  -- Check if cache is valid (not expired and index hasn't changed)
-  local cache_valid = cached and (now - cached.timestamp) < CACHE_TTL and not has_index_changed(root.key)
-
-  if cache_valid then
-    callback(lookup_status(cached.status_map, relative_path))
-    return
-  end
-
-  -- Fetch fresh git status; the fetch completes in a fast (libuv) context,
-  -- so hand the result back on the main loop
-  fetch_git_status(root.key, function(status_map)
-    vim.schedule(function()
+  refresh_status(root.key, {
+    function(status_map)
       callback(lookup_status(status_map, relative_path))
-    end)
-  end)
+    end,
+  })
 end
 
----Get git status synchronously (for immediate display, may be stale)
+---Get the last loaded git status (for rendering; never blocks or spawns git)
 ---@param file_path string Absolute path to file
 ---@return string|nil
 function M.get_status_sync(file_path)
   local root = get_git_root(file_path)
-  if not root then
-    return nil
-  end
-
-  local cached = git_cache[root.key]
-  if not cached then
-    return nil
-  end
-
-  -- If index has changed significantly, return nil to trigger refresh
-  if has_index_changed(root.key) then
+  local status_map = root and git_cache[root.key]
+  if not status_map then
     return nil
   end
 
   local relative_path = file_path:sub(#root.prefix + 2) -- Remove root/ prefix
-  return lookup_status(cached.status_map, relative_path)
+  return lookup_status(status_map, relative_path)
 end
 
 ---Invalidate git cache for a specific root or all roots
@@ -333,94 +317,90 @@ function M.invalidate_cache(root_path)
   end
 end
 
----Preload git status for a directory (optimization for file browsers)
----@param dir_path string Directory to preload git status for
----@param on_complete function? Optional callback when git status is loaded
----@param opts { suppress_cached_callback?: boolean }? Optional behavior overrides
-function M.preload_status(dir_path, on_complete, opts)
+---Load fresh git status for the repo containing a directory and keep it
+---updated when the repo changes, until M.unwatch(on_update)
+---@param dir_path string Directory to load git status for
+---@param on_update function? Called on the main loop after each load
+function M.preload_status(dir_path, on_update)
   local root = get_git_root(dir_path)
   if not root then
     return
   end
-
-  opts = opts or {}
-  local suppress_cached_callback = opts.suppress_cached_callback
-
-  local cached = git_cache[root.key]
-  local now = uv.now()
-
-  -- Start watcher to invalidate on HEAD/index changes
-  if M.watch_repo then
-    M.watch_repo(root.key, on_complete)
+  if on_update then
+    M.watch_repo(root.key, on_update)
   end
-
-  -- Check if cache is valid (not expired and index hasn't changed)
-  local cache_valid = cached and (now - cached.timestamp) < CACHE_TTL and not has_index_changed(root.key)
-
-  if cache_valid then
-    if on_complete and not suppress_cached_callback then
-      vim.schedule(on_complete)
-    end
-    return
-  end
-
-  -- Preload in background
-  fetch_git_status(root.key, function(status_map)
-    -- Status is now cached for future sync calls
-    if on_complete then
-      vim.schedule(on_complete)
-    end
-  end)
+  refresh_status(root.key, { on_update })
 end
 
--- Lightweight repo watchers to invalidate cache quickly
-local _watchers = {}
-
----Watch .git/HEAD and .git/index, invalidating cache and optionally calling on_change
+---Find the directory holding a repo's index and HEAD. In linked worktrees and
+---submodules `.git` is a file pointing at it.
 ---@param root string
----@param on_change function|nil
+---@return string?
+local function find_git_dir(root)
+  local path = root .. "/.git"
+  local stat = uv.fs_stat(path)
+  if not stat or stat.type == "directory" then
+    return stat and path
+  end
+  local file = io.open(path)
+  local target = file and (file:read "*l" or ""):match "^gitdir: (.+)$"
+  if file then
+    file:close()
+  end
+  if target and target:sub(1, 1) ~= "/" then
+    target = root .. "/" .. target
+  end
+  return target
+end
+
+-- One watcher per repo, reporting to whichever picker asked last
+---@type table<string, { handle: uv.uv_fs_event_t, on_change: function }>
+local watchers = {}
+
+---Reload status whenever the repo's index or HEAD changes
+---@param root string
+---@param on_change function Called on the main loop once the new status is loaded
 function M.watch_repo(root, on_change)
-  if not root or _watchers[root] then
+  if watchers[root] then
+    watchers[root].on_change = on_change
     return
   end
-  local function mkwatch(path)
-    local w = uv.new_fs_event()
-    if not w then
+
+  local git_dir = find_git_dir(root)
+  local handle = git_dir and uv.new_fs_event()
+  if not handle then
+    return
+  end
+  local watcher = { handle = handle, on_change = on_change }
+  -- Watch the directory: git replaces these files instead of writing to them,
+  -- and a watch on the file itself dies with the first replacement
+  local started = handle:start(git_dir, {}, function(err, filename)
+    if err or (filename and filename ~= "index" and filename ~= "HEAD") then
       return
     end
-    -- fs_event callbacks run in a fast (libuv) context where on_change may
-    -- touch the picker/UI, so the handler must run on the main loop
-    w:start(
-      path,
-      {},
-      vim.schedule_wrap(function()
-        M.invalidate_cache(root)
-        if on_change then
-          pcall(on_change)
-        end
-        -- kick off a refresh in background
-        pcall(M.preload_status, root, on_change)
-      end)
-    )
-    return w
-  end
-  local head = root .. "/.git/HEAD"
-  local index = root .. "/.git/index"
-  _watchers[root] = { mkwatch(head), mkwatch(index) }
-end
-
-function M.unwatch_repo(root)
-  local ws = _watchers[root]
-  if not ws then
+    vim.schedule(function()
+      if watchers[root] == watcher then
+        refresh_status(root, { watcher.on_change })
+      end
+    end)
+  end)
+  if not started then
+    handle:close()
     return
   end
-  for _, w in ipairs(ws) do
-    pcall(function()
-      w:stop()
-      w:close()
-    end)
+  watchers[root] = watcher
+end
+
+---Stop every watcher reporting to a callback
+---@param on_change function
+function M.unwatch(on_change)
+  for root, watcher in pairs(watchers) do
+    if watcher.on_change == on_change then
+      watcher.handle:stop()
+      watcher.handle:close()
+      watchers[root] = nil
+    end
   end
-  _watchers[root] = nil
 end
 
 return M

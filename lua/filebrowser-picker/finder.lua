@@ -44,9 +44,8 @@ end
 ---@param opts table Configuration options
 ---@param state table Multi-root state
 ---@param ctx table Picker context
----@param setup_git_callback? boolean Whether to set up git refresh callback (skip on initial call)
 ---@return function? async_finder fun(cb) or nil when not in file finder mode
-function M.start_scanner(opts, state, ctx, setup_git_callback)
+function M.start_scanner(opts, state, ctx)
   if not opts.use_file_finder then
     return nil
   end
@@ -61,18 +60,9 @@ function M.start_scanner(opts, state, ctx, setup_git_callback)
     extra_fd_args = opts.extra_fd_args,
     extra_rg_args = opts.extra_rg_args,
     git_status = opts.git_status,
+    _git_refresh_callback = opts._git_refresh_callback,
     max_depth = opts.max_depth,
   }
-
-  -- Add refresh callback for git status updates in file finder mode only on non-initial calls
-  -- During initial call, git status will preload silently without triggering picker:refresh()
-  if setup_git_callback and opts.git_status and ctx and ctx.picker then
-    scan_opts._git_refresh_callback = function()
-      if ctx.picker and not ctx.picker.closed and ctx.picker.refresh then
-        ctx.picker:refresh()
-      end
-    end
-  end
 
   -- Determine roots to scan
   local scan_roots
@@ -266,8 +256,6 @@ end
 ---@param state table Multi-root state
 ---@return function Finder function
 function M.create_finder(opts, state)
-  local is_initial_call = true
-
   return function(_, ctx)
     -- Merge static and dynamic ctx.picker.opts to enable git signs rendering
     local current_opts = opts
@@ -275,11 +263,18 @@ function M.create_finder(opts, state)
       current_opts = vim.tbl_deep_extend("keep", ctx.picker.opts, opts)
     end
 
-    -- Only set git refresh callback on non-initial calls to avoid stack overflow during picker init
-    -- During initial call, git status will preload silently without triggering picker:refresh()
-    -- which avoids the snacks.nvim stack overflow issue with update_titles
-    local setup_git_callback = not is_initial_call
-    is_initial_call = false
+    -- Badges are looked up while rendering, so new git status only needs a
+    -- redraw. picker:refresh() would rescan, drop the selection, and recurse
+    -- through update_titles when called during picker init.
+    if current_opts ~= opts and current_opts.git_status then
+      local picker = ctx.picker
+      state.on_git_status = state.on_git_status or function()
+        if not picker.closed and picker.list then
+          picker.list:update { force = true }
+        end
+      end
+      current_opts._git_refresh_callback = state.on_git_status
+    end
 
     local cwd = (ctx and ctx.picker and ctx.picker:cwd()) or state.roots[state.idx]
 
@@ -288,17 +283,8 @@ function M.create_finder(opts, state)
     -- Always rebuild scanner on (re)invoke so it follows state changes;
     -- snacks aborts the previous finder coroutine, cancelling the old scan
     if opts.use_file_finder and roots.index_of(state, cwd) then
-      return M.start_scanner(current_opts, state, ctx, setup_git_callback) or {}
+      return M.start_scanner(current_opts, state, ctx) or {}
     else
-      -- Add refresh callback for git status updates only on non-initial calls
-      if setup_git_callback and current_opts.git_status and ctx and ctx.picker then
-        current_opts._git_refresh_callback = function()
-          if ctx.picker and not ctx.picker.closed and ctx.picker.refresh then
-            ctx.picker:refresh()
-          end
-        end
-      end
-
       if current_opts.async_directory_scan ~= false then
         return M.read_directory_async(cwd, current_opts, ctx)
       end
@@ -321,27 +307,14 @@ end
 
 ---Create picker cleanup function
 ---Scan cancellation is handled by snacks aborting the finder coroutine;
----this only tears down the git repo watchers started during the session.
----@param state table Multi-root state (source of truth for roots; picker.opts has no roots field)
----@return function Cleanup function fun(picker?)
+---this only tears down the git repo watchers started for this picker.
+---@param state table Multi-root state, holding the picker's git status callback
+---@return function Cleanup function
 function M.create_cleanup_function(state)
-  return function(picker)
-    pcall(function()
-      local git = require "filebrowser-picker.git"
-      local dirs = {}
-      if picker and picker.cwd then
-        dirs[#dirs + 1] = picker:cwd()
-      end
-      if state and state.roots then
-        vim.list_extend(dirs, state.roots)
-      end
-      for _, dir in ipairs(dirs) do
-        local root = util.get_git_root(dir)
-        if root then
-          git.unwatch_repo(root)
-        end
-      end
-    end)
+  return function()
+    if state.on_git_status then
+      require("filebrowser-picker.git").unwatch(state.on_git_status)
+    end
   end
 end
 

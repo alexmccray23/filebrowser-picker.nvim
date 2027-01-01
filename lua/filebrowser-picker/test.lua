@@ -987,7 +987,165 @@ if vim.fn.executable "git" == 1 then
       git.invalidate_cache()
     end)
   end)
+
+  ---Create a repo with committed files f and g; returns a git runner
+  local function make_repo(repo)
+    vim.fn.mkdir(repo, "p")
+    local function run_git(...)
+      local cmd = { "git", "-C", repo, "-c", "commit.gpgsign=false", "-c", "user.name=test", "-c", "user.email=test@example.com", ... }
+      local out = vim.fn.system(cmd)
+      eq(vim.v.shell_error, 0, "git failed: " .. out)
+    end
+    run_git("init", "-q")
+    vim.fn.writefile({ "1" }, repo .. "/f")
+    vim.fn.writefile({ "1" }, repo .. "/g")
+    run_git("add", ".")
+    run_git("commit", "-q", "-m", "init")
+    return run_git
+  end
+
+  local function wait_for(cond, message)
+    ok(vim.wait(5000, cond, 10), message)
+  end
+
+  local function preload(path)
+    local loaded = false
+    git.preload_status(path, function()
+      loaded = true
+    end)
+    wait_for(function()
+      return loaded
+    end, "git status never loaded")
+  end
+
+  add("git badges update after editing a file", function()
+    with_tmpdir(function(dir)
+      make_repo(dir)
+      preload(dir)
+      eq(git.get_status_sync(dir .. "/f"), nil)
+
+      -- Nothing under .git changes here, so no cache check could notice
+      vim.fn.writefile({ "changed" }, dir .. "/f")
+      preload(dir)
+      eq(git.get_status_sync(dir .. "/f"), "modified", "first lookup after loading")
+      eq(git.get_status_sync(dir .. "/g"), nil)
+      git.invalidate_cache()
+    end)
+  end)
+
+  add("git status requests made during a fetch get a fresh result", function()
+    with_tmpdir(function(dir)
+      make_repo(dir)
+      local results = {}
+      for i = 1, 3 do
+        git.get_status(dir .. "/f", function(status)
+          results[i] = status or "clean"
+        end)
+      end
+      vim.fn.writefile({ "changed" }, dir .. "/f")
+      git.get_status(dir .. "/f", function(status)
+        results[4] = status or "clean"
+      end)
+      wait_for(function()
+        return results[1] and results[2] and results[3] and results[4]
+      end, "a callback was dropped")
+      eq(results[4], "modified", "request made after the edit got the older result")
+      git.invalidate_cache()
+    end)
+  end)
+
+  add("git watcher follows repeated changes until unwatched", function()
+    with_tmpdir(function(dir)
+      dir = assert(uv.fs_realpath(dir))
+      local run_git = make_repo(dir .. "/main")
+      run_git("worktree", "add", "-q", dir .. "/linked")
+      assert(uv.fs_symlink(dir .. "/main", dir .. "/view", { dir = true }))
+
+      -- A plain repo, a linked worktree (.git is a file), and a symlinked view
+      for _, name in ipairs { "main", "linked", "view" } do
+        local repo = dir .. "/" .. name
+        local updates = 0
+        local function on_update()
+          updates = updates + 1
+        end
+        vim.fn.writefile({ name }, repo .. "/f")
+        vim.fn.writefile({ name }, repo .. "/g")
+        git.preload_status(repo, on_update)
+        wait_for(function()
+          return git.get_status_sync(repo .. "/g") == "modified"
+        end, name .. ": status never loaded")
+
+        for _, file in ipairs { "f", "g" } do
+          vim.fn.system { "git", "-C", repo, "add", file }
+          wait_for(function()
+            return git.get_status_sync(repo .. "/" .. file) == "staged"
+          end, name .. ": staging " .. file .. " not noticed")
+        end
+
+        vim.wait(100)
+        git.unwatch(on_update)
+        local before = updates
+        vim.fn.system { "git", "-C", repo, "reset", "-q" }
+        vim.wait(200)
+        eq(updates, before, name .. ": still watched after unwatch")
+      end
+      git.invalidate_cache()
+    end)
+  end)
 end
+
+add("finder redraws for git status from the first listing on", function()
+  local finder = require "filebrowser-picker.finder"
+  local seen, redraws = {}, 0
+  with_overrides({
+    {
+      finder,
+      "read_directory_async",
+      function(_, opts)
+        table.insert(seen, opts._git_refresh_callback or false)
+      end,
+    },
+    {
+      scanner,
+      "build_scanner",
+      function(opts)
+        table.insert(seen, opts._git_refresh_callback or false)
+      end,
+    },
+  }, function()
+    for _, use_file_finder in ipairs { false, true } do
+      local opts = { git_status = true, use_file_finder = use_file_finder }
+      local picker = {
+        opts = { opts = opts },
+        cwd = function()
+          return "/"
+        end,
+        list = {
+          update = function(_, update_opts)
+            ok(update_opts.force, "rows are only redrawn when forced")
+            redraws = redraws + 1
+          end,
+        },
+        refresh = function()
+          error "a refresh rescans and drops the selection"
+        end,
+      }
+      local state = { roots = { "/" }, idx = 1 }
+      local find = finder.create_finder(opts, state)
+      seen = {}
+      find(nil, { picker = picker })
+      find(nil, { picker = picker })
+      ok(seen[1], "no git callback on the first listing")
+      eq(seen[1], seen[2], "watchers are released by callback, so it must stay the same")
+      redraws = 0
+      seen[1]()
+      eq(redraws, 1)
+      picker.closed = true
+      seen[1]()
+      eq(redraws, 1, "closed picker redrawn")
+    end
+  end)
+end)
 
 -- ============================================================================
 -- Data-loss regression tests

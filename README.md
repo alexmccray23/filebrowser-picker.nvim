@@ -339,7 +339,8 @@ require("filebrowser-picker").setup({
 
 **Features:**
 - **Async git status loading**: Non-blocking `git status --porcelain=v1 -z` calls
-- **Intelligent caching**: TTL cache with `.git/index` mtime invalidation
+- **Always current**: Cached badges show immediately while fresh status loads each time a directory is listed
+- **Live updates**: Staging, committing and switching branches update the badges while the picker is open
 - **Repository-aware**: Uses realpath normalization for consistent cache keys
 - **Performance optimized**: Preloads git status when scanning directories
 - **Priority-based display**: Staged changes always take precedence

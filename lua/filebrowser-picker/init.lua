@@ -256,13 +256,13 @@ function M.file_browser(opts)
       }
     end)(),
 
-    on_close = function(picker)
+    on_close = function()
       -- Emit leave event
       local leave_callback = events.create_callback_wrapper(events.events.LEAVE, opts.on_leave)
       leave_callback()
 
       -- Tear down git watchers (snacks aborts the finder itself, cancelling scans)
-      finder.create_cleanup_function(state)(picker)
+      finder.create_cleanup_function(state)()
     end,
 
     -- Track directory changes for history and emit events. This is our own
