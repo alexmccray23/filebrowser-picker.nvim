@@ -12,10 +12,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Stylua
-        uses: JohnnyMorganz/stylua-action@v4
+        uses: JohnnyMorganz/stylua-action@v5
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           version: latest
@@ -26,7 +26,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Check for selene.toml
         id: check-selene
@@ -40,10 +40,16 @@ jobs:
 
       - name: Run Selene
         if: steps.check-selene.outputs.has_config == 'true'
-        uses: NTBBloodbath/selene-action@v1.0.0
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          args: lua/
+        env:
+          SELENE_VERSION: 0.33.0
+          SELENE_SHA256: 713a9c35758e51ca008a00f6fdc2bdfe36504a04212f06e63013fa5a6fe41168
+        run: |
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/selene.zip" \
+            "https://github.com/Kampfkarren/selene/releases/download/${SELENE_VERSION}/selene-${SELENE_VERSION}-linux.zip"
+          echo "$SELENE_SHA256  $RUNNER_TEMP/selene.zip" | sha256sum --check
+          unzip -q "$RUNNER_TEMP/selene.zip" -d "$RUNNER_TEMP"
+          chmod +x "$RUNNER_TEMP/selene"
+          "$RUNNER_TEMP/selene" lua/
 
   test:
     name: Test Plugin Loading
@@ -55,7 +61,7 @@ jobs:
         os: [ubuntu-latest, macos-latest]
         neovim: [stable, nightly]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Neovim
         uses: rhysd/action-setup-vim@v1
