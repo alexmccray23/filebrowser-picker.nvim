@@ -821,6 +821,32 @@ for _, variant in ipairs(scanner_variants()) do
     end)
   end)
 
+  add(("scanner (%s) skips .git when showing hidden files"):format(variant.name), function()
+    with_tmpdir(function(dir)
+      for _, path in ipairs { ".git/HEAD", ".git/hooks/hook", ".github/ci.yml", ".gitignore", "a.lua", "nested/.git/HEAD", "nested/b.lua", "submodule/.git" } do
+        vim.fn.mkdir(vim.fs.dirname(dir .. "/" .. path), "p")
+        vim.fn.writefile({}, dir .. "/" .. path)
+      end
+      local function scan(root, extra)
+        local found, done = run_scanner(vim.tbl_extend("force", base_opts, variant.opts, { hidden = true }, extra or {}), { root })
+        ok(done, "scanner did not complete")
+        local names = vim.tbl_map(function(path)
+          return path:sub(#root + 2)
+        end, found)
+        table.sort(names)
+        return names
+      end
+
+      local expected = { ".github/ci.yml", ".gitignore", "a.lua", "nested/b.lua" }
+      eq(scan(dir), expected)
+      eq(scan(dir, { respect_gitignore = false }), expected)
+      eq(scan(dir, { excludes = { "nested" } }), { ".github/ci.yml", ".gitignore", "a.lua" })
+      eq(scan(dir, { extra_rg_args = { "-g", "*" } }), expected)
+      -- Opening .git itself still works
+      eq(scan(dir .. "/.git"), { "HEAD", "hooks/hook" })
+    end)
+  end)
+
   add(("scanner (%s) survives chunked output without corrupting paths"):format(variant.name), function()
     with_tmpdir(function(dir)
       -- Enough long file names to exceed a single pipe read chunk, so paths
@@ -2234,7 +2260,7 @@ add("file finder passes scanner options through", function()
 end)
 
 for _, variant in ipairs(scanner_variants()) do
-  -- The built-in scanner takes no extra arguments and only matches plain names
+  -- The built-in scanner takes no extra arguments
   if variant.name ~= "uv" then
     add(("scanner (%s) applies excludes and extra arguments"):format(variant.name), function()
       with_tmpdir(function(dir)

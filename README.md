@@ -261,7 +261,7 @@ require("filebrowser-picker").setup({
   use_rg = true,
   use_fd = true,
   
-  -- Additional exclude patterns (beyond .gitignore)
+  -- Additional exclude patterns (beyond .gitignore; .git itself is always skipped)
   excludes = {},          -- e.g., { "*.tmp", "build/*" }
   
   -- Extra arguments to pass to file scanner commands

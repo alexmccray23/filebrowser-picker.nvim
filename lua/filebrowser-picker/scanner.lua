@@ -170,6 +170,14 @@ local function build_command_scanner(cmd, args, roots, empty_code)
   end
 end
 
+---Patterns rg and fd must always exclude: with hidden files on, they would
+---otherwise list everything inside .git
+---@param opts table
+---@return string[]
+local function command_excludes(opts)
+  return vim.list_extend({ ".git" }, opts.excludes or {})
+end
+
 ---Build fd scanner
 ---@param opts table
 ---@param roots string[]
@@ -191,13 +199,12 @@ local function build_fd_scanner(opts, roots)
   table.insert(base_args, tostring(max_depth))
 
   -- Add excludes
-  local excludes = opts.excludes or {}
   if not opts.respect_gitignore then
     table.insert(base_args, "--no-ignore")
     table.insert(base_args, "--no-ignore-vcs")
   end
 
-  for _, pattern in ipairs(excludes) do
+  for _, pattern in ipairs(command_excludes(opts)) do
     table.insert(base_args, "--exclude")
     table.insert(base_args, pattern)
   end
@@ -246,7 +253,7 @@ local function build_rg_scanner(opts, roots)
 
   -- Add excludes last: rg lets later globs win, so an extra `-g "*.lua"`
   -- would otherwise bring excluded files back
-  for _, pattern in ipairs(opts.excludes or {}) do
+  for _, pattern in ipairs(command_excludes(opts)) do
     table.insert(base_args, "--glob")
     table.insert(base_args, "!" .. pattern)
   end
