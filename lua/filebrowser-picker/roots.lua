@@ -67,10 +67,15 @@ end
 ---@param dir? string Current directory (defaults to active root)
 ---@return string Formatted title
 function M.title_for(root_idx, roots, dir)
-  local path = dir or roots[root_idx]
+  -- Roots may end in a slash, which would leave the root name empty
+  local function strip(p)
+    return (p:gsub("(.)/+$", "%1"))
+  end
+  local path = strip(dir or roots[root_idx])
   if #roots > 1 then
     -- Enhanced multi-root badge with root name
-    local root_name = vim.fn.fnamemodify(roots[root_idx], ":t") or "root"
+    local root = strip(roots[root_idx])
+    local root_name = root == "/" and root or vim.fn.fnamemodify(root, ":t")
     return string.format("󰉋 [%d/%d:%s] %s", root_idx, #roots, root_name, path)
   else
     return path

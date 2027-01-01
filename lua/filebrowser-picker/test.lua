@@ -163,6 +163,13 @@ add("roots.title_for annotates multi-root context", function()
   end)
 end)
 
+add("roots.title_for names roots that end in a slash", function()
+  eq(roots.title_for(2, { "/srv/one/", "/srv/two/" }), "󰉋 [2/2:two] /srv/two")
+  eq(roots.title_for(1, { "/srv/one/", "/srv/two/" }, "/srv"), "󰉋 [1/2:one] /srv")
+  eq(roots.title_for(1, { "/", "/srv/two/" }), "󰉋 [1/2:/] /")
+  eq(roots.title_for(1, { "/srv/one/" }), "/srv/one")
+end)
+
 -- ============================================================================
 -- Util tests
 -- ============================================================================
@@ -1940,6 +1947,48 @@ add("on_roots_change fires when the roots change, not when switching", function(
       eq(#calls, 4, "show_recent_roots")
     end)
     vim.api.nvim_del_autocmd(autocmd)
+    history.clear_history(history_file)
+    fb.setup()
+    if not ok_call then
+      error(err)
+    end
+  end)
+end)
+
+add("changing roots leaves the saved recent roots intact", function()
+  with_tmpdir(function(dir)
+    dir = assert(uv.fs_realpath(dir))
+    for _, name in ipairs { "/one", "/two", "/three" } do
+      vim.fn.mkdir(dir .. name)
+    end
+    local fb = require "filebrowser-picker"
+    local history = require "filebrowser-picker.history"
+    local finder = require "filebrowser-picker.finder"
+    local history_file = dir .. "/history"
+    local overrides = {
+      { package.loaded, "snacks", { picker = { pick = fake_pick } } },
+      {
+        finder,
+        "start_scanner",
+        function()
+          return {}
+        end,
+      },
+    }
+    local ok_call, err = pcall(with_overrides, overrides, function()
+      fb.setup { history_file = history_file, git_status = false }
+      local picker = fb.file_browser { roots = { dir .. "/one", dir .. "/two" } }
+      local act = picker.opts.actions
+      act.confirm(picker, { file = dir .. "/three", text = "three", dir = true })
+      act.root_add_here(picker)
+      act.root_remove(picker)
+      act.root_remove(picker)
+
+      ok(history.flush(history_file), "history not written")
+      local entry = vim.json.decode(vim.fn.readfile(history_file)[1]).roots_history[1]
+      eq(vim.tbl_map(normalize, entry.roots), { dir .. "/one", dir .. "/two" })
+      eq(table.concat(entry.roots, "|"), entry.key)
+    end)
     history.clear_history(history_file)
     fb.setup()
     if not ok_call then

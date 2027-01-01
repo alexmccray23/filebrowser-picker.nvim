@@ -339,7 +339,7 @@ function M.add_roots_to_history(roots, history_file)
 
   -- Add timestamp
   local entry = {
-    roots = roots,
+    roots = vim.list_extend({}, roots), -- the picker edits its own list in place
     timestamp = os.time(),
     key = roots_key,
   }
