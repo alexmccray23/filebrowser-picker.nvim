@@ -1265,6 +1265,9 @@ add("file finder abort cancels the scan and keeps the dying task on close", func
     self.handlers[event] = cb
   end
   function task:resume() end
+  function task:aborted()
+    return false
+  end
   function task:suspend()
     error "suspended" -- leave the finder at its first wait, as a real close does
   end
@@ -1315,6 +1318,81 @@ add("file finder abort cancels the scan and keeps the dying task on close", func
   end)
 end)
 
+---Just enough of a picker to run the real actions; like snacks, it knows
+---nothing about on_cwd_change. Each find records what the finder returned.
+local function fake_pick(opts)
+  local cwd = normalize(opts.cwd)
+  local picker = {
+    opts = opts,
+    title = opts.title,
+    cwd = function()
+      return cwd
+    end,
+    set_cwd = function(_, new_cwd)
+      cwd = normalize(new_cwd)
+    end,
+    update_titles = function() end,
+    input = {
+      set = function() end,
+      get = function()
+        return ""
+      end,
+    },
+  }
+  function picker:find()
+    self.found = opts.finder(opts, { picker = self })
+  end
+  return picker
+end
+
+add("finders aborted before they start emit nothing", function()
+  local finder = require "filebrowser-picker.finder"
+  local scanner = require "filebrowser-picker.scanner"
+  local task = {
+    aborted = function()
+      return true
+    end,
+    on = function() end,
+    suspend = function()
+      error "aborted"
+    end,
+  }
+  local emitted, scanned = {}, false
+  with_overrides({
+    {
+      package.loaded,
+      "snacks.picker.util.async",
+      {
+        running = function()
+          return task
+        end,
+      },
+    },
+    { package.loaded, "snacks.picker.util.queue", {
+      new = function()
+        return {}
+      end,
+    } },
+    {
+      scanner,
+      "build_scanner",
+      function()
+        return function()
+          scanned = true
+        end
+      end,
+    },
+  }, function()
+    local function emit(item)
+      table.insert(emitted, item.text)
+    end
+    pcall(finder.read_directory_async("/tmp", {}, nil), emit)
+    pcall(finder.start_scanner({ use_file_finder = true }, { roots = { "/" }, idx = 1 }, nil), emit)
+  end)
+  eq(emitted, {}, "stale rows leaked into the next listing")
+  ok(not scanned, "scan started for an aborted finder")
+end)
+
 add("navigation records history and resume_last reopens there", function()
   with_tmpdir(function(dir)
     dir = assert(uv.fs_realpath(dir))
@@ -1325,24 +1403,6 @@ add("navigation records history and resume_last reopens there", function()
     local history = require "filebrowser-picker.history"
     local history_file = dir .. "/history"
     local changes, emitted = {}, {}
-
-    -- Just enough of a picker to run the real actions; like snacks, it knows
-    -- nothing about on_cwd_change
-    local function fake_pick(opts)
-      local cwd = normalize(opts.cwd)
-      return {
-        opts = opts,
-        cwd = function()
-          return cwd
-        end,
-        set_cwd = function(_, new_cwd)
-          cwd = normalize(new_cwd)
-        end,
-        find = function() end,
-        update_titles = function() end,
-        input = { set = function() end },
-      }
-    end
 
     local autocmd = vim.api.nvim_create_autocmd("User", {
       pattern = "FilebrowserDirChanged",
@@ -1389,6 +1449,108 @@ add("navigation records history and resume_last reopens there", function()
     vim.api.nvim_del_autocmd(autocmd)
     history.clear_history(history_file)
     fb.setup()
+    if not ok_call then
+      error(err)
+    end
+  end)
+end)
+
+add("leaving the roots in file finder mode browses, returning searches", function()
+  with_tmpdir(function(dir)
+    dir = assert(uv.fs_realpath(dir))
+    for _, name in ipairs { "/one/sub", "/two" } do
+      vim.fn.mkdir(dir .. name, "p")
+    end
+    local one, two, sub = dir .. "/one", dir .. "/two", dir .. "/one/sub"
+    local fb = require "filebrowser-picker"
+    local finder = require "filebrowser-picker.finder"
+    local history = require "filebrowser-picker.history"
+    local history_file = dir .. "/history"
+    local overrides = {
+      { package.loaded, "snacks", { picker = { pick = fake_pick } } },
+      {
+        finder,
+        "start_scanner",
+        function(_, state)
+          return "search " .. state.idx
+        end,
+      },
+      {
+        finder,
+        "read_directory_async",
+        function(cwd)
+          return "browse " .. cwd
+        end,
+      },
+    }
+    local function item(path)
+      return { file = path, text = vim.fs.basename(path), dir = true }
+    end
+
+    local ok_call, err = pcall(with_overrides, overrides, function()
+      fb.setup { history_file = history_file, git_status = false }
+      local picker = fb.file_browser { roots = { one, two } }
+      local act = picker.opts.actions
+      picker:find()
+      eq(picker.found, "search 1", "should start by searching")
+
+      act.goto_parent(picker)
+      eq(picker.found, "browse " .. dir, "goto_parent should browse the parent")
+      act.confirm(picker, item(two))
+      eq(picker.found, "search 2", "entering a root should search and activate it")
+      ok(picker.title:find("[2/2:", 1, true), "title lost the active root: " .. picker.title)
+      act.goto_previous_dir(picker)
+      eq(picker.found, "browse " .. dir, "previous directory should browse")
+      act.cycle_roots(picker)
+      eq(picker.found, "search 1", "cycling should resume the search")
+
+      act.conditional_backspace(picker)
+      eq(picker.found, "browse " .. dir, "backspace should browse the parent")
+      ok(picker.title:find("[1/2:", 1, true), "title lost the root after backspace: " .. picker.title)
+      act.goto_previous_dir(picker)
+      eq(picker.found, "search 1", "backspace should be undone by goto_previous_dir")
+
+      -- A single root in file finder mode follows the same rule, including
+      -- when it was given in a form that is not already absolute
+      for _, opts in ipairs { { cwd = one .. "/" }, { roots = vim.fn.fnamemodify(one, ":~") } } do
+        opts.use_file_finder = true
+        picker = fb.file_browser(opts)
+        picker:find()
+        eq(picker.found, "search 1", "single root should search: " .. vim.inspect(opts))
+        picker.opts.actions.confirm(picker, item(sub))
+        eq(picker.found, "browse " .. sub)
+        picker.opts.actions.goto_parent(picker)
+        eq(picker.found, "search 1")
+      end
+
+      -- Directory browsing mode never searches
+      picker = fb.file_browser { cwd = one }
+      picker:find()
+      eq(picker.found, "browse " .. one)
+    end)
+    history.clear_history(history_file)
+    fb.setup()
+    if not ok_call then
+      error(err)
+    end
+  end)
+end)
+
+add("roots given as ~ or relative paths become absolute", function()
+  with_tmpdir(function(dir)
+    dir = assert(uv.fs_realpath(dir))
+    vim.fn.mkdir(dir .. "/child")
+    local home, cwd = vim.env.HOME, vim.fn.getcwd()
+    vim.env.HOME = dir
+    vim.cmd.cd(dir)
+    local ok_call, err = pcall(function()
+      eq(roots.normalize_roots { cwd = "~/child" }, { dir .. "/child" })
+      eq(roots.normalize_roots { roots = "~/child" }, { dir .. "/child" })
+      eq(roots.normalize_roots { cwd = "child" }, { dir .. "/child" })
+      eq(roots.normalize_roots { cwd = "/" }, { "/" })
+    end)
+    vim.cmd.cd(cwd)
+    vim.env.HOME = home
     if not ok_call then
       error(err)
     end

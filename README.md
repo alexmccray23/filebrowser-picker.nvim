@@ -159,6 +159,8 @@ require("filebrowser-picker").setup({
 | `<leader>wr` | root_pick_suggested | Pick from suggested workspace roots |
 | `<leader>wR` | root_remove | Remove current root |
 
+**Leaving the roots**: With multiple roots (or `use_file_finder = true`) the picker searches files across the roots. Going to a parent, home, or other directory switches to browsing that directory. Returning to a root, or cycling to one with `<C-n>`/`<C-p>`, resumes the search.
+
 **Smart Navigation**: `<C-n>` and `<C-p>` adapt their behavior dynamically:
 - **Multiple roots**: Navigate between different root directories
 - **Single root**: Navigate up/down the file list (standard picker navigation)

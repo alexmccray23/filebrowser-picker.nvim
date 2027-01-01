@@ -4,15 +4,40 @@ local M = {}
 local util = require "filebrowser-picker.util"
 local notify = require "filebrowser-picker.notify"
 
+---Make a path absolute, expanding ~, without a trailing slash
+---@param path string
+---@return string
+local function absolute(path)
+  return vim.fs.normalize(vim.fn.fnamemodify(path, ":p"))
+end
+
+---Find which root a directory is, if any
+---@param state table Multi-root state object
+---@param dir string
+---@return number? index The active root when it matches, else the first match
+function M.index_of(state, dir)
+  dir = vim.fs.normalize(dir)
+  local active = state.roots[state.idx]
+  if active and vim.fs.normalize(active) == dir then
+    return state.idx
+  end
+  for i, root in ipairs(state.roots) do
+    if vim.fs.normalize(root) == dir then
+      return i
+    end
+  end
+  return nil
+end
+
 ---Normalize roots configuration into a valid list of directories
 ---@param opts table Configuration options
 ---@return string[] List of valid root directories
 function M.normalize_roots(opts)
   local roots = opts.roots
   if not roots then
-    roots = { util.get_initial_directory(opts.cwd) }
+    roots = { absolute(util.get_initial_directory(opts.cwd)) }
   elseif type(roots) == "string" then
-    roots = { roots }
+    roots = { absolute(roots) }
   else
     -- Ensure all roots are valid directories
     local valid_roots = {}
@@ -30,7 +55,7 @@ function M.normalize_roots(opts)
         notify.warn("Invalid root directory: " .. root .. " (expanded: " .. absolute_root .. ")")
       end
     end
-    roots = #valid_roots > 0 and valid_roots or { util.get_initial_directory(opts.cwd) }
+    roots = #valid_roots > 0 and valid_roots or { absolute(util.get_initial_directory(opts.cwd)) }
   end
 
   return roots
@@ -231,7 +256,10 @@ function M.create_actions(state, ui_select)
           -- Navigate to selected directory
           local current = picker:cwd()
           if current ~= choice then
+            state.prev_dir = current
             util.set_picker_cwd(picker, choice)
+            picker.title = M.title_for(state.idx, state.roots, choice)
+            picker:update_titles()
             picker:find { refresh = true }
           end
         end

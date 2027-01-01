@@ -163,35 +163,47 @@ function M.file_browser(opts)
   -- Create root management actions
   local root_actions = roots.create_actions(state, finder.ui_select)
 
+  local function update_title(picker)
+    picker.title = roots.title_for(state.idx, state.roots, picker:cwd())
+    picker:update_titles()
+  end
+
+  local function goto_parent(picker)
+    actions.goto_parent_with_state(picker, state)
+    update_title(picker)
+  end
+
   -- Create actions that need state access
   local state_aware_actions = {
     confirm = function(picker, item)
       actions.confirm_with_state(picker, item, state)
+      if not picker.closed then
+        update_title(picker)
+      end
     end,
-    goto_parent = function(picker)
-      actions.goto_parent_with_state(picker, state)
-      picker.title = roots.title_for(state.idx, state.roots, picker:cwd())
-      picker:update_titles()
+    goto_parent = goto_parent,
+    conditional_backspace = function(picker)
+      if picker.input:get() == "" then
+        goto_parent(picker)
+      else
+        actions.conditional_backspace(picker)
+      end
     end,
     goto_home = function(picker)
       actions.goto_home_with_state(picker, state)
-      picker.title = roots.title_for(state.idx, state.roots, picker:cwd())
-      picker:update_titles()
+      update_title(picker)
     end,
     goto_cwd = function(picker)
       actions.goto_cwd_with_state(picker, state)
-      picker.title = roots.title_for(state.idx, state.roots, picker:cwd())
-      picker:update_titles()
+      update_title(picker)
     end,
     goto_previous_dir = function(picker)
       actions.goto_previous_dir_with_state(picker, state)
-      picker.title = roots.title_for(state.idx, state.roots, picker:cwd())
-      picker:update_titles()
+      update_title(picker)
     end,
     goto_project_root = function(picker)
       actions.goto_project_root_with_state(picker, state)
-      picker.title = roots.title_for(state.idx, state.roots, picker:cwd())
-      picker:update_titles()
+      update_title(picker)
     end,
   }
 
@@ -256,6 +268,9 @@ function M.file_browser(opts)
     -- Track directory changes for history and emit events. This is our own
     -- option, not a snacks one: util.set_picker_cwd calls it
     on_cwd_change = function(new_cwd)
+      -- Navigating into a root makes it the active one
+      state.idx = roots.index_of(state, new_cwd) or state.idx
+
       if opts.resume_last or opts.history_file then
         history.add_to_history(new_cwd, opts.history_file)
       end

@@ -4,6 +4,7 @@ local M = {}
 local uv = vim.uv or vim.loop
 local util = require "filebrowser-picker.util"
 local scanner = require "filebrowser-picker.scanner"
+local roots = require "filebrowser-picker.roots"
 local actions = require "filebrowser-picker.actions"
 
 ---UI selection helper that works with or without Snacks.select
@@ -89,6 +90,10 @@ function M.start_scanner(opts, state, ctx, setup_git_callback)
     local Async = require "snacks.picker.util.async"
     local Queue = require "snacks.picker.util.queue"
     local task = Async.running()
+    if task:aborted() then
+      restore_task_if_closed(ctx and ctx.picker, task)
+      return
+    end
     local queue = Queue.new()
     local done = false
     local aborted = false
@@ -179,6 +184,12 @@ function M.read_directory_async(cwd, opts, ctx)
   return function(cb)
     local Async = require "snacks.picker.util.async"
     local task = Async.running()
+    -- Snacks still starts a task that was aborted before its first step, and
+    -- anything it emits lands in the list of the finder that replaced it
+    if task:aborted() then
+      restore_task_if_closed(ctx and ctx.picker, task)
+      return
+    end
     local results = nil
     local done = false
     local aborted = false
@@ -270,13 +281,15 @@ function M.create_finder(opts, state)
     local setup_git_callback = not is_initial_call
     is_initial_call = false
 
+    local cwd = (ctx and ctx.picker and ctx.picker:cwd()) or state.roots[state.idx]
+
+    -- File finder mode searches the roots; once the user navigates anywhere
+    -- else, browse that directory until they return to a root.
     -- Always rebuild scanner on (re)invoke so it follows state changes;
     -- snacks aborts the previous finder coroutine, cancelling the old scan
-    if opts.use_file_finder then
+    if opts.use_file_finder and roots.index_of(state, cwd) then
       return M.start_scanner(current_opts, state, ctx, setup_git_callback) or {}
     else
-      local cwd = (ctx and ctx.picker and ctx.picker:cwd()) or state.roots[state.idx]
-
       -- Add refresh callback for git status updates only on non-initial calls
       if setup_git_callback and current_opts.git_status and ctx and ctx.picker then
         current_opts._git_refresh_callback = function()
