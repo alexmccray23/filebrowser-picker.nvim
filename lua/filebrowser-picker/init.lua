@@ -255,7 +255,7 @@ function M.file_browser(opts)
       end
 
       -- Emit dir changed event
-      local dir_change_callback = events.create_callback_wrapper(events.events.DIR_CHANGED, opts.on_dir_change)
+      local dir_change_callback = events.create_callback_wrapper(events.events.DIR_CHANGED, opts.on_dir_change, { dir = new_cwd })
       dir_change_callback(new_cwd)
     end,
   }

@@ -1324,7 +1324,7 @@ add("navigation records history and resume_last reopens there", function()
     local fb = require "filebrowser-picker"
     local history = require "filebrowser-picker.history"
     local history_file = dir .. "/history"
-    local changes, emitted = {}, 0
+    local changes, emitted = {}, {}
 
     -- Just enough of a picker to run the real actions; like snacks, it knows
     -- nothing about on_cwd_change
@@ -1346,8 +1346,8 @@ add("navigation records history and resume_last reopens there", function()
 
     local autocmd = vim.api.nvim_create_autocmd("User", {
       pattern = "FilebrowserDirChanged",
-      callback = function()
-        emitted = emitted + 1
+      callback = function(ev)
+        table.insert(emitted, { ev.data.dir, ev.data.args[1] })
       end,
     })
     local ok_call, err = pcall(with_overrides, { { package.loaded, "snacks", { picker = { pick = fake_pick } } } }, function()
@@ -1364,7 +1364,10 @@ add("navigation records history and resume_last reopens there", function()
       act.confirm(picker, { file = dir .. "/one/deep", text = "deep", dir = true })
       act.goto_previous_dir(picker)
       eq(changes, { dir .. "/one", dir .. "/one/deep", dir .. "/one" })
-      eq(emitted, 3, "DirChanged event count")
+      for i, change in ipairs(changes) do
+        eq(emitted[i], { change, change }, "DirChanged event data")
+      end
+      eq(#emitted, 3, "DirChanged event count")
 
       local resumed = fb.file_browser { resume_last = true }
       eq(normalize(resumed.opts.cwd), dir .. "/one", "resume_last ignored navigation")

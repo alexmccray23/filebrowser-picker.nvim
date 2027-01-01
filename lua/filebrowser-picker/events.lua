@@ -37,13 +37,14 @@ end
 ---Helper to create callback wrapper that emits events and calls user callback
 ---@param event_name string Name of the event to emit
 ---@param user_callback? function User-provided callback
+---@param data? table Named fields to include in the event data alongside `args`
 ---@return function wrapped_callback
-function M.create_callback_wrapper(event_name, user_callback)
+function M.create_callback_wrapper(event_name, user_callback, data)
   return function(...)
     local args = { ... }
 
     -- Emit the event first
-    M.emit(event_name, { args = args })
+    M.emit(event_name, vim.tbl_extend("force", { args = args }, data or {}))
 
     -- Call user callback if provided
     if user_callback and type(user_callback) == "function" then
