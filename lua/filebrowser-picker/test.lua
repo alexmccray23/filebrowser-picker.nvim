@@ -1575,6 +1575,105 @@ add("move reports failures instead of success", function()
   end)
 end)
 
+add("broken symlinks can be renamed and moved", function()
+  with_tmpdir(function(dir)
+    local function link(name, target)
+      assert(uv.fs_symlink(target or "../missing", dir .. "/" .. name))
+      return { file = dir .. "/" .. name, text = name, dir = false, type = "link" }
+    end
+    local function target(name)
+      return (uv.fs_readlink(dir .. "/" .. name))
+    end
+    write_file(dir .. "/taken", "T")
+    vim.fn.mkdir(dir .. "/dst")
+
+    local item = link "one"
+    local event
+    local autocmd = vim.api.nvim_create_autocmd("User", {
+      pattern = "FilebrowserFileRenamed",
+      callback = function(ev)
+        event = ev.data
+      end,
+    })
+    local ok_call, err = pcall(function()
+      with_file_ops({ input = "taken" }, function(messages)
+        actions.rename(stub_picker(dir), item)
+        ok(has_message(messages, "already exists"), "no error shown")
+        eq(file_content(dir .. "/taken"), "T", "existing file overwritten")
+        eq(event, nil, "event fired for a refused rename")
+      end)
+      with_file_ops({ input = "new/two" }, function(messages)
+        actions.rename(stub_picker(dir), item)
+        eq(messages, {})
+      end)
+      eq(target "one", nil, "old link left behind")
+      eq(target "new/two", "../missing", "link target changed")
+      eq(event and normalize(event.new_path), normalize(dir .. "/new/two"))
+      event = nil
+      with_file_ops({ input = "taken/x" }, function(messages)
+        actions.rename(stub_picker(dir), link "one")
+        ok(has_message(messages, "Failed to rename one"), "failure not reported: " .. vim.inspect(messages))
+        eq(event, nil, "event fired for a failed rename")
+        eq(target "one", "../missing", "link lost")
+      end)
+    end)
+    vim.api.nvim_del_autocmd(autocmd)
+    if not ok_call then
+      error(err)
+    end
+
+    -- A link to itself counts as broken too
+    with_file_ops({ input = dir .. "/dst/loop" }, function(messages)
+      actions.move(stub_picker(dir), link("loop", "loop"))
+      ok(has_message(messages, "Moved: loop"), "move failed: " .. vim.inspect(messages))
+    end)
+    eq(target "dst/loop", "loop")
+
+    write_file(dir .. "/file", "F")
+    local selected = { link "three", { file = dir .. "/file", text = "file", dir = false } }
+    with_file_ops({ select = 2 }, function(messages)
+      actions.move(stub_picker(dir .. "/dst", selected))
+      ok(has_message(messages, "Moved 2 files"), "wrong count: " .. vim.inspect(messages))
+    end)
+    eq(target "dst/three", "../missing")
+    eq(file_content(dir .. "/dst/file"), "F")
+  end)
+end)
+
+add("_move_file recreates symlinks on another filesystem", function()
+  with_tmpdir(function(dir)
+    local from, to = dir .. "/link", dir .. "/other/link"
+    assert(uv.fs_symlink("../missing", from))
+    local function cross_device()
+      return nil, "EXDEV: cross-device link not permitted", "EXDEV"
+    end
+    local real_unlink = uv.fs_unlink
+    local function locked_unlink(path)
+      if path == from then
+        return nil, "EACCES: permission denied", "EACCES"
+      end
+      return real_unlink(path)
+    end
+
+    with_overrides({ { uv, "fs_rename", cross_device }, { uv, "fs_unlink", locked_unlink } }, function()
+      local success, err = actions._move_file(from, to)
+      eq(success, false)
+      ok(err and err:find "EACCES", "wrong error: " .. tostring(err))
+    end)
+    eq(uv.fs_lstat(to), nil, "copy left behind after a failed move")
+    ok(uv.fs_lstat(from), "original lost")
+
+    with_overrides({ { uv, "fs_rename", cross_device } }, function()
+      eq(actions._move_file(from, to), true)
+      write_file(dir .. "/file", "x")
+      eq(actions._move_file(dir .. "/file", dir .. "/other/file"), false)
+    end)
+    eq((uv.fs_readlink(to)), "../missing")
+    eq(uv.fs_lstat(from), nil)
+    eq(file_content(dir .. "/file"), "x")
+  end)
+end)
+
 add("paste reports what was not copied and never overwrites", function()
   with_tmpdir(function(dir)
     dir = assert(uv.fs_realpath(dir))

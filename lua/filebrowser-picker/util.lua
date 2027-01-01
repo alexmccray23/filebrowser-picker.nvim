@@ -116,6 +116,14 @@ function M.path_exists(path)
   return uv.fs_lstat(path) ~= nil
 end
 
+---Whether a path is a symlink whose target is missing or unreachable
+---@param path string
+---@return boolean
+function M.is_broken_link(path)
+  local stat = uv.fs_lstat(path)
+  return stat ~= nil and stat.type == "link" and uv.fs_stat(path) == nil
+end
+
 ---Check if a path is itself a directory, not a symlink pointing at one
 ---@param path string
 ---@return boolean

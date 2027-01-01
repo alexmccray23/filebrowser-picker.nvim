@@ -549,6 +549,45 @@ local function would_overwrite(from, to)
   return true
 end
 
+---Move a path with Snacks' LSP-aware rename and check that it really happened:
+---Snacks reports failure only through on_rename, and the underlying rename()
+---can succeed as a copy that leaves the original behind
+---@param from string
+---@param to string
+---@return boolean success
+---@return string? error
+local function move_path(from, to)
+  local moved = false
+  local ok, err = pcall(function()
+    local Snacks = require "snacks"
+    -- Snacks uses vim.fn.rename(), which cannot rename broken symlinks
+    if not util.is_broken_link(from) and Snacks.rename and Snacks.rename.rename_file then
+      Snacks.rename.rename_file {
+        from = from,
+        to = to,
+        on_rename = function(_, _, success)
+          moved = success
+        end,
+      }
+    else
+      local success, move_err = M._move_file(from, to)
+      moved = success or false
+      if not success then
+        error(move_err, 0)
+      end
+    end
+  end)
+
+  if not moved then
+    return false, not ok and tostring(err) or "could not be moved"
+  end
+  -- A case-only rename on a case-insensitive filesystem still finds `from`
+  if from:lower() ~= to:lower() and util.path_exists(from) then
+    return false, "copied, but the original could not be removed"
+  end
+  return true
+end
+
 ---Action: Rename selected file (using Snacks' LSP-aware rename)
 ---@param picker any
 ---@param item? FileBrowserItem
@@ -585,62 +624,31 @@ function M.rename(picker, item)
       return
     end
 
-    Snacks.rename.rename_file {
-      from = from,
-      to = to,
-      on_rename = function(new_path, old_path, ok)
-        if ok then
-          -- Emit file renamed event
-          events.emit(events.events.FILE_RENAMED, {
-            old_path = old_path,
-            new_path = new_path,
-            item = item,
-          })
+    local function on_rename(new_path, old_path, ok)
+      if ok then
+        -- Emit file renamed event
+        events.emit(events.events.FILE_RENAMED, {
+          old_path = old_path,
+          new_path = new_path,
+          item = item,
+        })
 
-          -- Refresh picker after successful rename
-          picker:find { refresh = true }
-        end
-      end,
-    }
-  end)
-end
-
----Move a path with Snacks' LSP-aware rename and check that it really happened:
----Snacks reports failure only through on_rename, and the underlying rename()
----can succeed as a copy that leaves the original behind
----@param from string
----@param to string
----@return boolean success
----@return string? error
-local function move_path(from, to)
-  local moved = false
-  local ok, err = pcall(function()
-    local Snacks = require "snacks"
-    if Snacks.rename and Snacks.rename.rename_file then
-      Snacks.rename.rename_file {
-        from = from,
-        to = to,
-        on_rename = function(_, _, success)
-          moved = success
-        end,
-      }
-    else
-      local success, move_err = M._move_file(from, to)
-      moved = success or false
-      if not success then
-        error(move_err, 0)
+        -- Refresh picker after successful rename
+        picker:find { refresh = true }
       end
     end
-  end)
 
-  if not moved then
-    return false, not ok and tostring(err) or "could not be moved"
-  end
-  -- A case-only rename on a case-insensitive filesystem still finds `from`
-  if from:lower() ~= to:lower() and util.path_exists(from) then
-    return false, "copied, but the original could not be removed"
-  end
-  return true
+    if util.is_broken_link(from) then
+      local ok, err = move_path(from, to)
+      if not ok then
+        notify.error("Failed to rename " .. current_name .. ": " .. (err or "unknown error"))
+      end
+      on_rename(to, from, ok)
+      return
+    end
+
+    Snacks.rename.rename_file { from = from, to = to, on_rename = on_rename }
+  end)
 end
 
 ---Action: Move selected file(s) - supports multi-file selection
@@ -1096,15 +1104,29 @@ function M._copy_path(src, dest)
   return errors
 end
 
----Cross-platform file move using libuv
+---Move a path using libuv, creating missing parent directories. Replaces an
+---existing file, so callers must check first. Only symlinks can move to another
+---filesystem; they are recreated there with the same target.
 ---@param from string Source path
 ---@param to string Destination path
 ---@return boolean success
 ---@return string? error
 function M._move_file(from, to)
-  local uv = vim.uv or vim.loop
-  local success, err = uv.fs_rename(from, to)
-  return success, err
+  vim.fn.mkdir(vim.fs.dirname(to), "p")
+  local success, err, code = uv.fs_rename(from, to)
+  local target = code == "EXDEV" and uv.fs_readlink(from)
+  if not target then
+    return success or false, err
+  end
+
+  success, err = uv.fs_symlink(target, to)
+  if success then
+    success, err = uv.fs_unlink(from)
+    if not success then
+      uv.fs_unlink(to) -- leave things as they were
+    end
+  end
+  return success or false, err
 end
 
 ---Whether a key is a printable sequence that would be typed as-is in the
