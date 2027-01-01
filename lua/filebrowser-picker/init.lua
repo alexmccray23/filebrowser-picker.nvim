@@ -161,7 +161,9 @@ function M.file_browser(opts)
   end
 
   -- Create root management actions
-  local root_actions = roots.create_actions(state, finder.ui_select)
+  local root_actions = roots.create_actions(state, finder.ui_select, function(new_roots)
+    events.create_callback_wrapper(events.events.ROOTS_CHANGED, opts.on_roots_change, { roots = new_roots })(new_roots)
+  end)
 
   local function update_title(picker)
     picker.title = roots.title_for(state.idx, state.roots, picker:cwd())

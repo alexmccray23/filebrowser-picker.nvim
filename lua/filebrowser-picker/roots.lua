@@ -124,8 +124,9 @@ end
 ---Create root management actions for picker
 ---@param state table Multi-root state object
 ---@param ui_select function UI selection function
+---@param on_roots_change? fun(roots: string[]) Called when roots are added, removed or replaced
 ---@return table Root management actions
-function M.create_actions(state, ui_select)
+function M.create_actions(state, ui_select, on_roots_change)
   local function active_root()
     return state.roots[state.idx]
   end
@@ -138,6 +139,24 @@ function M.create_actions(state, ui_select)
     picker.title = M.title_for(state.idx, state.roots, new_root)
     picker:update_titles()
     picker:find { refresh = true }
+  end
+
+  local function roots_changed()
+    if on_roots_change then
+      on_roots_change(vim.deepcopy(state.roots))
+    end
+  end
+
+  ---Add a root after the active one, or just switch to it if already present
+  local function add_root(picker, path)
+    local existing = M.index_of(state, path)
+    if existing then
+      update_picker_root(picker, path, existing)
+      return
+    end
+    table.insert(state.roots, state.idx + 1, path)
+    update_picker_root(picker, path, state.idx + 1)
+    roots_changed()
   end
 
   return {
@@ -162,17 +181,7 @@ function M.create_actions(state, ui_select)
     end,
 
     root_add_here = function(picker)
-      local here = picker:cwd()
-      -- Check for duplicates
-      for i, r in ipairs(state.roots) do
-        if vim.fs.normalize(r) == vim.fs.normalize(here) then
-          update_picker_root(picker, here, i)
-          return
-        end
-      end
-      -- Add new root
-      table.insert(state.roots, state.idx + 1, here)
-      update_picker_root(picker, here, state.idx + 1)
+      add_root(picker, picker:cwd())
     end,
 
     root_add_path = function(picker)
@@ -191,8 +200,7 @@ function M.create_actions(state, ui_select)
         notify.warn("Not a directory: " .. path)
         return
       end
-      table.insert(state.roots, state.idx + 1, path)
-      update_picker_root(picker, path, state.idx + 1)
+      add_root(picker, path)
     end,
 
     root_pick_suggested = function(picker)
@@ -201,8 +209,7 @@ function M.create_actions(state, ui_select)
         if not choice then
           return
         end
-        table.insert(state.roots, state.idx + 1, choice)
-        update_picker_root(picker, choice, state.idx + 1)
+        add_root(picker, choice)
       end)
     end,
 
@@ -216,6 +223,7 @@ function M.create_actions(state, ui_select)
         state.idx = #state.roots
       end
       update_picker_root(picker)
+      roots_changed()
     end,
 
     root_jump = function(picker)
@@ -289,6 +297,7 @@ function M.create_actions(state, ui_select)
           state.roots = selected_roots
           state.idx = 1
           update_picker_root(picker, selected_roots[1], 1)
+          roots_changed()
         end
       end)
     end,

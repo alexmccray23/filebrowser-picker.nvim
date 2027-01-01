@@ -230,6 +230,44 @@ add("util.scan_directory_async lists and sorts directory contents", function()
   end)
 end)
 
+add("directory scans list symlinks, including broken ones", function()
+  with_tmpdir(function(dir)
+    vim.fn.mkdir(dir .. "/target")
+    vim.fn.writefile({}, dir .. "/file")
+    assert(uv.fs_symlink(dir .. "/file", dir .. "/to_file"))
+    assert(uv.fs_symlink(dir .. "/target", dir .. "/to_dir", { dir = true }))
+    assert(uv.fs_symlink(dir .. "/missing", dir .. "/broken"))
+    assert(uv.fs_symlink("self", dir .. "/self"))
+
+    for _, follow in ipairs { false, true } do
+      local opts = { follow_symlinks = follow }
+      local async_items
+      util.scan_directory_async(dir, opts, function(items)
+        async_items = items
+      end)
+      vim.wait(5000, function()
+        return async_items ~= nil
+      end, 10)
+      ok(async_items, "async scan did not complete")
+
+      for name, items in pairs { async = async_items, sync = util.scan_directory(dir, opts) } do
+        local found = {}
+        for _, item in ipairs(items) do
+          found[item.text] = { item.type, item.dir }
+        end
+        eq(found, {
+          target = { "directory", true },
+          file = { "file", false },
+          to_file = { follow and "file" or "link", false },
+          to_dir = { follow and "directory" or "link", true },
+          broken = { "link", false },
+          self = { "link", false },
+        }, ("%s scan, follow_symlinks=%s: %s"):format(name, follow, vim.inspect(found)))
+      end
+    end
+  end)
+end)
+
 add("util.scan_directory_async treats missing directories as empty", function()
   local results, done = nil, false
   util.scan_directory_async("/definitely/missing/directory", { hidden = false }, function(items)
@@ -1808,6 +1846,100 @@ add("leaving the roots in file finder mode browses, returning searches", functio
       picker:find()
       eq(picker.found, "browse " .. one)
     end)
+    history.clear_history(history_file)
+    fb.setup()
+    if not ok_call then
+      error(err)
+    end
+  end)
+end)
+
+add("on_roots_change fires when the roots change, not when switching", function()
+  with_tmpdir(function(dir)
+    dir = assert(uv.fs_realpath(dir))
+    for _, name in ipairs { "/one", "/two", "/three", "/four" } do
+      vim.fn.mkdir(dir .. name)
+    end
+    local one, two, three, four = dir .. "/one", dir .. "/two", dir .. "/three", dir .. "/four"
+    local fb = require "filebrowser-picker"
+    local history = require "filebrowser-picker.history"
+    local finder = require "filebrowser-picker.finder"
+    local history_file = dir .. "/history"
+    local calls, emitted = {}, {}
+    local choice
+    local autocmd = vim.api.nvim_create_autocmd("User", {
+      pattern = "FilebrowserRootsChanged",
+      callback = function(ev)
+        table.insert(emitted, ev.data.roots)
+      end,
+    })
+    local overrides = {
+      {
+        package.loaded,
+        "snacks",
+        {
+          picker = {
+            pick = fake_pick,
+            select = function(_, _, cb)
+              cb(choice, 1)
+            end,
+          },
+        },
+      },
+      {
+        finder,
+        "start_scanner",
+        function()
+          return {}
+        end,
+      },
+      {
+        vim.fn,
+        "input",
+        function()
+          return choice
+        end,
+      },
+    }
+    local ok_call, err = pcall(with_overrides, overrides, function()
+      fb.setup { history_file = history_file, git_status = false }
+      local picker = fb.file_browser {
+        roots = { one, two },
+        on_roots_change = function(roots_list)
+          table.insert(calls, vim.tbl_map(normalize, roots_list))
+        end,
+      }
+      local act = picker.opts.actions
+      local function expect(count, last, message)
+        eq(#calls, count, message .. ": " .. vim.inspect(calls))
+        eq(#emitted, count, message .. ": event count")
+        if last then
+          eq(calls[count], last, message)
+          eq(vim.tbl_map(normalize, emitted[count]), last, message .. ": event data")
+        end
+      end
+
+      act.cycle_roots(picker)
+      act.cycle_roots(picker)
+      act.root_add_here(picker)
+      expect(0, nil, "switching to an existing root")
+
+      choice = three
+      act.root_add_path(picker)
+      expect(1, { one, three, two }, "root_add_path")
+      choice = four
+      act.root_pick_suggested(picker)
+      expect(2, { one, three, four, two }, "root_pick_suggested")
+      choice = two
+      act.root_pick_suggested(picker)
+      act.root_add_path(picker)
+      expect(2, nil, "adding a root twice")
+      act.root_remove(picker)
+      expect(3, { one, three, four }, "root_remove")
+      act.show_recent_roots(picker)
+      eq(#calls, 4, "show_recent_roots")
+    end)
+    vim.api.nvim_del_autocmd(autocmd)
     history.clear_history(history_file)
     fb.setup()
     if not ok_call then

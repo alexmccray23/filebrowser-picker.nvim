@@ -365,6 +365,8 @@ require("filebrowser-picker").setup({
 })
 ```
 
+By default, symlinked files show the symlink icon, and symlinked directories can still be opened. Broken symlinks are always listed.
+
 When enabled:
 - Symlinked directories appear and behave as regular directories
 - Can navigate into symlinked directories seamlessly

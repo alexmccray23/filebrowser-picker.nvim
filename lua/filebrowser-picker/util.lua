@@ -80,7 +80,7 @@ end
 ---@field hidden boolean Whether this is a hidden file/directory
 ---@field size number File size in bytes
 ---@field mtime number Last modified time
----@field type string File type (file, directory, symlink)
+---@field type string File type (file, directory, link)
 
 -- Shared executable-availability cache (used by scanner and delete)
 local executable_cache = {}
@@ -303,6 +303,29 @@ function M.safe_dirname(path)
   return "/" .. table.concat(parts, "/")
 end
 
+---Build a picker item for a directory entry
+---@param path string
+---@param name string
+---@param entry_type? string Type reported by readdir (may be unreliable on network filesystems)
+---@param stat uv.fs_stat.result Stat of the target, or of the link itself when it is broken
+---@param opts table Options
+---@return FileBrowserItem
+local function make_item(path, name, entry_type, stat, opts)
+  -- Symlinks are shown as links unless follow_symlinks asks for the target's
+  -- type. Either way `dir` reflects the target, so linked directories open.
+  local is_link = entry_type == "link" and not opts.follow_symlinks
+  return {
+    file = path,
+    text = name,
+    dir = stat.type == "directory" or entry_type == "directory",
+    hidden = M.is_hidden(name),
+    size = stat.size or 0,
+    mtime = stat.mtime and stat.mtime.sec or 0,
+    type = is_link and "link" or stat.type or entry_type or "file",
+    mode = stat.mode,
+  }
+end
+
 ---Async directory scanner based on oil.nvim pattern for network filesystem reliability
 ---@param dir string Directory path
 ---@param opts table Options
@@ -371,32 +394,20 @@ function M.scan_directory_async(dir, opts, callback)
             end
 
             -- Async stat call to avoid blocking on network filesystems
-            uv.fs_stat(path, function(stat_err, stat)
+            uv.fs_stat(path, function(_, stat)
               if stat then
-                -- Use stat.type as primary source of truth (better for network FS)
-                -- For sshfs/network filesystems, uv.fs_readdir() type may be unreliable,
-                -- so also check stat.type as fallback
-                local is_dir = stat.type == "directory" or entry_type == "directory"
-                if not is_dir and entry_type == "link" and opts.follow_symlinks then
-                  -- For symlinks, check what they actually point to
-                  is_dir = stat.type == "directory"
-                end
-
-                -- Use stat.type as primary source of truth, with readdir type as fallback
-                local actual_type = stat.type or entry_type or "file"
-
-                table.insert(items, {
-                  file = path,
-                  text = name,
-                  dir = is_dir,
-                  hidden = hidden,
-                  size = stat.size or 0,
-                  mtime = stat.mtime and stat.mtime.sec or 0,
-                  type = actual_type,
-                  mode = stat.mode,
-                })
+                table.insert(items, make_item(path, name, entry_type, stat, opts))
+                complete_entry()
+                return
               end
-              complete_entry()
+              -- A broken symlink has no target to stat, but must still be
+              -- listed so it can be seen and deleted
+              uv.fs_lstat(path, function(_, link_stat)
+                if link_stat then
+                  table.insert(items, make_item(path, name, entry_type, link_stat, opts))
+                end
+                complete_entry()
+              end)
             end)
 
             ::continue::
@@ -449,30 +460,10 @@ function M.scan_directory(dir, opts)
       goto continue
     end
 
-    local stat = uv.fs_stat(path)
+    -- Fall back to lstat so broken symlinks are listed
+    local stat = uv.fs_stat(path) or uv.fs_lstat(path)
     if stat then
-      -- Determine if this is a directory, considering symlinks
-      -- For sshfs/network filesystems, uv.fs_scandir_next() type may be unreliable,
-      -- so also check stat.type as fallback
-      local is_dir = type == "directory" or stat.type == "directory"
-      if not is_dir and type == "link" and opts.follow_symlinks then
-        -- For symlinks, check what they actually point to
-        is_dir = stat.type == "directory"
-      end
-
-      -- Use stat.type as primary source of truth, with scandir type as fallback
-      local actual_type = stat.type or type or "file"
-
-      table.insert(items, {
-        file = path,
-        text = name,
-        dir = is_dir,
-        hidden = hidden,
-        size = stat.size or 0,
-        mtime = stat.mtime and stat.mtime.sec or 0,
-        type = actual_type,
-        mode = stat.mode,
-      })
+      table.insert(items, make_item(path, name, type, stat, opts))
     end
 
     ::continue::
