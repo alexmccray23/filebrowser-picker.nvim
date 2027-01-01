@@ -41,7 +41,7 @@ local util = require "filebrowser-picker.util"
 ---@field performance.refresh_batching? boolean Enable refresh batching for file finder mode (default: false)
 ---@field performance.refresh_rate_ms? number Refresh rate for batching in milliseconds (default: 16)
 ---@field on_dir_change? function Callback when directory changes: function(new_dir)
----@field on_confirm? function Callback when file/directory is confirmed: function(item)
+---@field on_confirm? function Callback when a file is opened: function(item)
 ---@field on_roots_change? function Callback when roots configuration changes: function(roots)
 ---@field on_enter? function Callback when filebrowser enters: function(picker_opts)
 ---@field on_leave? function Callback when filebrowser exits: function()

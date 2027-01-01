@@ -20,7 +20,7 @@ Yet another file browser for Neovim, providing telescope-file-browser.nvim's fun
 
 ## Requirements
 
-- Neovim >= 0.9.4
+- Neovim >= 0.10
 - [snacks.nvim](https://github.com/folke/snacks.nvim)
 
 ### Optional Dependencies
@@ -287,7 +287,7 @@ require("filebrowser-picker").setup({
   
   -- Event callbacks
   on_dir_change = function(new_dir) end,        -- Called when directory changes
-  on_confirm = function(item) end,              -- Called when file/directory is confirmed
+  on_confirm = function(item) end,              -- Called when a file is opened
   on_roots_change = function(roots) end,        -- Called when roots configuration changes
   on_enter = function(picker_opts) end,         -- Called when filebrowser enters
   on_leave = function() end,                    -- Called when filebrowser exits
@@ -543,12 +543,12 @@ vim.api.nvim_create_autocmd("User", {
 
 | Event | Description | Data |
 |-------|-------------|------|
-| `FilebrowserEnter` | Picker opened | `picker_opts` |
+| `FilebrowserEnter` | Picker opened | `{ args = { picker_opts } }` |
 | `FilebrowserLeave` | Picker closed | none |
 | `FilebrowserDirChanged` | Directory navigation | `{ dir = string }` |
-| `FilebrowserFileConfirmed` | File/directory confirmed | `{ item = table }` |
+| `FilebrowserConfirm` | File opened | `{ item = table }` |
 | `FilebrowserRootsChanged` | Root configuration changed | `{ roots = table }` |
-| `FilebrowserFileCreated` | File/directory created | `{ path = string, is_dir = boolean }` |
+| `FilebrowserFileCreated` | File/directory created | `{ path = string, is_directory = boolean }` |
 | `FilebrowserFileRenamed` | File/directory renamed | `{ old_path = string, new_path = string }` |
 | `FilebrowserFileDeleted` | Files deleted | `{ items = table, deleted_count = number, use_trash = boolean }` |
 

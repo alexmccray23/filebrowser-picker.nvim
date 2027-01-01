@@ -1955,6 +1955,87 @@ add("on_roots_change fires when the roots change, not when switching", function(
   end)
 end)
 
+add("toggle_hidden works on the first press, whatever the starting state", function()
+  with_tmpdir(function(dir)
+    local fb = require "filebrowser-picker"
+    local finder = require "filebrowser-picker.finder"
+    local overrides = {
+      { package.loaded, "snacks", { picker = { pick = fake_pick } } },
+      {
+        finder,
+        "read_directory_async",
+        function(_, opts)
+          return opts.hidden
+        end,
+      },
+    }
+    with_overrides(overrides, function()
+      for _, hidden in ipairs { true, false } do
+        local picker = fb.file_browser { cwd = dir, hidden = hidden, git_status = false }
+        picker:find()
+        eq(picker.found, hidden, "initial state")
+        for _, expected in ipairs { not hidden, hidden } do
+          -- What snacks' own toggle_hidden does; it replaces the plugin's
+          picker.opts.hidden = not picker.opts.hidden
+          picker:find()
+          eq(picker.found, expected, "after toggling from hidden=" .. tostring(hidden))
+        end
+      end
+    end)
+  end)
+end)
+
+add("perf.install wraps functions only once", function()
+  local actions_mod, stat_mod = require "filebrowser-picker.actions", require "filebrowser-picker.stat"
+  -- Restores the real functions and a fresh perf module afterwards
+  with_overrides({
+    { util, "icon", util.icon },
+    { stat_mod.mode, "display", stat_mod.mode.display },
+    { actions_mod, "format_item", actions_mod.format_item },
+    { package.loaded, "filebrowser-picker.perf", nil },
+  }, function()
+    local original = util.icon
+    require("filebrowser-picker.perf").install()
+    local icon, display, format_item = util.icon, stat_mod.mode.display, actions_mod.format_item
+    ok(icon ~= original, "icon cache not installed")
+    require("filebrowser-picker.perf").install()
+    ok(util.icon == icon, "icon function wrapped twice")
+    ok(stat_mod.mode.display == display, "mode display wrapped twice")
+    ok(actions_mod.format_item == format_item, "format_item replaced twice")
+  end)
+end)
+
+add("FilebrowserConfirm carries the opened item", function()
+  with_tmpdir(function(dir)
+    local path = assert(uv.fs_realpath(dir)) .. "/file.txt"
+    vim.fn.writefile({ "x" }, path)
+    local event_item, callback_item
+    local autocmd = vim.api.nvim_create_autocmd("User", {
+      pattern = "FilebrowserConfirm",
+      callback = function(ev)
+        event_item = ev.data.item
+      end,
+    })
+    local picker = {
+      close = function() end,
+      opts = {
+        opts = {
+          on_confirm = function(item)
+            callback_item = item
+          end,
+        },
+      },
+    }
+    local item = { file = path, text = "file.txt", dir = false }
+    local ok_call, err = pcall(actions.confirm_with_state, picker, item, {})
+    vim.api.nvim_del_autocmd(autocmd)
+    pcall(vim.cmd.bwipeout, path)
+    ok(ok_call, err)
+    eq(event_item, item)
+    eq(callback_item, item)
+  end)
+end)
+
 add("changing roots leaves the saved recent roots intact", function()
   with_tmpdir(function(dir)
     dir = assert(uv.fs_realpath(dir))

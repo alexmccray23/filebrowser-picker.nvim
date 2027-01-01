@@ -216,7 +216,7 @@ function M.confirm(picker, item)
   else
     -- Emit confirm event
     local opts = (picker and picker.opts and picker.opts.opts) or {}
-    local confirm_callback = events.create_callback_wrapper(events.events.CONFIRM, opts.on_confirm)
+    local confirm_callback = events.create_callback_wrapper(events.events.CONFIRM, opts.on_confirm, { item = item })
     confirm_callback(item)
 
     -- Open file and close picker
@@ -258,7 +258,7 @@ function M.confirm_with_state(picker, item, state)
   else
     -- Emit confirm event
     local opts = (picker and picker.opts and picker.opts.opts) or {}
-    local confirm_callback = events.create_callback_wrapper(events.events.CONFIRM, opts.on_confirm)
+    local confirm_callback = events.create_callback_wrapper(events.events.CONFIRM, opts.on_confirm, { item = item })
     confirm_callback(item)
 
     -- Open file and close picker
@@ -985,8 +985,9 @@ function M.get_actions()
       end
     end,
     toggle_hidden = function(picker)
-      if picker.opts and picker.opts.opts then
-        picker.opts.opts.hidden = not picker.opts.opts.hidden
+      -- Only used if snacks stops providing its own toggle for this field
+      if picker.opts then
+        picker.opts.hidden = not picker.opts.hidden
         if picker.update then
           picker:find { refresh = true }
         end

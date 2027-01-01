@@ -169,7 +169,16 @@ local function install_format_patch(actions, util_mod, stat_mod, git_mod)
   end
 end
 
+local installed = false
+
+---Install the optimizations. Runs once: each step wraps the current function,
+---so repeating it (setup() can be called again) would stack wrappers.
 function M.install()
+  if installed then
+    return
+  end
+  installed = true
+
   local ok_actions, actions = pcall(require, "filebrowser-picker.actions")
   local ok_stat, stat = pcall(require, "filebrowser-picker.stat")
   local ok_util, util = pcall(require, "filebrowser-picker.util")

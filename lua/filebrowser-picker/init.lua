@@ -220,6 +220,9 @@ function M.file_browser(opts)
     cwd = initial_cwd,
     title = roots.title_for(state.idx, state.roots, initial_cwd),
     opts = opts, -- Store the options for actions to access
+    -- Snacks replaces our toggle_hidden with its own toggle for this field,
+    -- so it must start out matching; the finder reads it ahead of opts.hidden
+    hidden = opts.hidden or false,
 
     -- Disable Snacks history - we use our own custom history system
     -- This prevents duplicate history files in ~/.local/share/nvim/snacks/

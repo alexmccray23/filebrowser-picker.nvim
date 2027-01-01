@@ -55,11 +55,11 @@ local function check_version()
     return (v.major * 10000) + (v.minor * 100) + v.patch
   end
   local current = encode(ver)
-  local required = encode { major = 0, minor = 9, patch = 4 }
+  local required = encode { major = 0, minor = 10, patch = 0 }
   if current >= required then
     ok(string.format("Neovim %d.%d.%d", ver.major, ver.minor, ver.patch))
   else
-    error "filebrowser-picker.nvim requires Neovim >= 0.9.4"
+    error "filebrowser-picker.nvim requires Neovim >= 0.10.0"
   end
 end
 
