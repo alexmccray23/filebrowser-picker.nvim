@@ -87,13 +87,21 @@ local function delete_directory_recursive(path)
   return success ~= nil, err
 end
 
+-- Arguments needed before the path. gtrash ignores -r unless the user has set
+-- GTRASH_PUT_RM_MODE, which makes it refuse directories without it.
+local TRASH_ARGS = {
+  gtrash = { "put", "-r" },
+}
+
 ---Move single item to trash using external command
 ---@param item_path string Path to item to trash
 ---@param trash_cmd string Trash command to use
 ---@return boolean success
 ---@return string? error
 local function trash_single_item(item_path, trash_cmd)
-  local result = vim.fn.system { trash_cmd, item_path }
+  local cmd = vim.list_extend({ trash_cmd }, TRASH_ARGS[trash_cmd] or {})
+  table.insert(cmd, item_path)
+  local result = vim.fn.system(cmd)
   local exit_code = vim.v.shell_error
 
   if exit_code == 0 then

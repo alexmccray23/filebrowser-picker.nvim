@@ -1374,6 +1374,82 @@ add("permanent delete removes a directory symlink, not its target", function()
   end)
 end)
 
+add("trash commands are called with the arguments they need", function()
+  with_tmpdir(function(dir)
+    local bin, trash = dir .. "/bin", dir .. "/trash"
+    vim.fn.mkdir(bin)
+    vim.fn.mkdir(trash)
+    local function stand_in(name, body)
+      vim.fn.writefile(vim.list_extend({ "#!/bin/sh", "PATH=/usr/bin:/bin" }, body), bin .. "/" .. name)
+      assert(uv.fs_chmod(bin .. "/" .. name, tonumber("755", 8)))
+    end
+    local move = ('mv "$1" "%s/"'):format(trash)
+    -- Behaves like gtrash 0.0.6: needs a subcommand, and in rm mode also -r for directories
+    stand_in("gtrash", {
+      '[ "$1" = put ] || { echo "unknown command \\"$1\\"" >&2; exit 1; }',
+      "shift",
+      'if [ "$1" = -r ]; then recursive=1; shift; fi',
+      'if [ -n "$GTRASH_PUT_RM_MODE" ] && [ -z "$recursive" ] && [ -d "$1" ] && [ ! -L "$1" ]; then echo "Is a directory" >&2; exit 1; fi',
+      move,
+    })
+
+    local function trash_item(name, is_dir)
+      local result
+      with_file_ops({}, function(messages)
+        local item = { file = dir .. "/" .. name, text = name, dir = is_dir }
+        delete.delete_items({ item }, { use_trash = true, confirm_rm = "never" })
+        result = messages
+      end)
+      return result
+    end
+
+    local saved_path, saved_mode = vim.env.PATH, vim.env.GTRASH_PUT_RM_MODE
+    local ok_call, err = pcall(function()
+      vim.env.PATH = bin -- only the stand-ins, never a real trash command
+      util.clear_executable_cache()
+      eq(delete.find_trash_cmd(), "gtrash")
+
+      for _, rm_mode in ipairs { false, true } do
+        vim.env.GTRASH_PUT_RM_MODE = rm_mode and "true" or nil
+        local suffix = rm_mode and "-rm" or ""
+        write_file(dir .. "/file" .. suffix, "F")
+        write_file(dir .. "/folder" .. suffix .. "/inner", "I")
+        write_file(dir .. "/target/kept", "K")
+        assert(uv.fs_symlink(dir .. "/target", dir .. "/link" .. suffix, { dir = true }))
+        for name, is_dir in pairs { file = false, folder = true, link = true } do
+          name = name .. suffix
+          local messages = trash_item(name, is_dir)
+          ok(has_message(messages, "Moved to trash 1 file"), "delete failed: " .. vim.inspect(messages))
+          eq(uv.fs_lstat(dir .. "/" .. name), nil, name .. " still there")
+          ok(uv.fs_lstat(trash .. "/" .. name), name .. " not in the trash")
+        end
+        eq(file_content(trash .. "/folder" .. suffix .. "/inner"), "I")
+        eq(file_content(dir .. "/target/kept"), "K", "link target deleted")
+      end
+
+      -- The other commands take just the path
+      stand_in("trash-put", { '[ $# -eq 1 ] || { echo "unexpected arguments: $*" >&2; exit 1; }', move })
+      util.clear_executable_cache()
+      eq(delete.find_trash_cmd(), "trash-put")
+      write_file(dir .. "/plain", "P")
+      trash_item "plain"
+      eq(file_content(trash .. "/plain"), "P")
+
+      -- A failing command is reported and deletes nothing
+      stand_in("trash-put", { "echo 'disk full' >&2", "exit 1" })
+      write_file(dir .. "/stays", "S")
+      local messages = trash_item "stays"
+      ok(has_message(messages, "disk full"), "failure not reported: " .. vim.inspect(messages))
+      eq(file_content(dir .. "/stays"), "S")
+    end)
+    vim.env.PATH, vim.env.GTRASH_PUT_RM_MODE = saved_path, saved_mode
+    util.clear_executable_cache()
+    if not ok_call then
+      error(err)
+    end
+  end)
+end)
+
 add("permanent delete still removes real directories recursively", function()
   with_tmpdir(function(dir)
     write_file(dir .. "/outside/file", "precious")
