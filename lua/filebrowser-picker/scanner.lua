@@ -4,6 +4,7 @@ local M = {}
 local uv = vim.uv or vim.loop
 local has_executable = require("filebrowser-picker.util").has_executable
 local notify = require "filebrowser-picker.notify"
+local ignore = require "filebrowser-picker.ignore"
 
 -- Enough for any error message; an unreadable tree can print a line per directory
 local MAX_STDERR = 4096
@@ -260,36 +261,8 @@ end
 local function build_uv_scanner(opts, roots)
   local MAX_CONCURRENT = 16
   local max_depth = opts.max_depth or 32 -- Default depth limit like fd/rg
-  local default_excludes = { ".git", "node_modules", ".venv", "__pycache__", ".DS_Store" }
-  local excludes = vim.tbl_extend("force", default_excludes, opts.excludes or {})
-
-  ---Check if path should be excluded
-  ---@param path string
-  ---@return boolean
-  local function should_exclude(path)
-    local basename = vim.fs.basename(path)
-    for _, pattern in ipairs(excludes) do
-      -- Treat plain strings as literal matches; allow regex when user explicitly uses magic chars
-      if type(pattern) == "string" then
-        local has_magic = pattern:find "[%^%$%(%)%%%.%[%]%*%+%-%?]" ~= nil
-        if has_magic then
-          -- Treat excludes as literal names by default to avoid regex surprises.
-          -- If users want patterns, they can pass a magic pattern themselves.
-          if basename:find(pattern, 1, true) then
-            return true
-          end
-        else
-          -- Exact name match for common folders like .git, node_modules, etc.
-          if basename == pattern then
-            return true
-          end
-        end
-      elseif tostring(pattern) and basename:match(tostring(pattern)) then
-        return true
-      end
-    end
-    return false
-  end
+  local excludes = { ".git", "node_modules", ".venv", "__pycache__", ".DS_Store" }
+  vim.list_extend(excludes, opts.excludes or {})
 
   ---Check if file is hidden
   ---@param name string
@@ -298,60 +271,21 @@ local function build_uv_scanner(opts, roots)
     return name:sub(1, 1) == "."
   end
 
-  ---Load gitignore patterns from a directory
-  ---@param dir string
-  ---@return table
-  local function load_gitignore_patterns(dir)
-    local patterns = {}
-    local gitignore_path = vim.fs.joinpath(dir, ".gitignore")
-
-    local stat = uv.fs_stat(gitignore_path)
-    if stat and stat.type == "file" then
-      local fd = uv.fs_open(gitignore_path, "r", 438) -- 438 = 0666
-      if fd then
-        local data = uv.fs_read(fd, stat.size, 0)
-        uv.fs_close(fd)
-
-        if data then
-          for line in data:gmatch "[^\r\n]+" do
-            line = line:gsub("^%s*", ""):gsub("%s*$", "") -- trim whitespace
-            if line ~= "" and not line:match "^#" then
-              table.insert(patterns, line)
-            end
-          end
-        end
-      end
-    end
-
-    return patterns
-  end
-
-  ---Check if path matches gitignore patterns
-  ---@param path string
-  ---@param gitignore_patterns table
-  ---@return boolean
-  local function matches_gitignore(path, gitignore_patterns)
-    local name = vim.fs.basename(path)
-    for _, pattern in ipairs(gitignore_patterns) do
-      -- Simple pattern matching - this is a basic implementation
-      if pattern == name or name:match(pattern:gsub("%*", ".*")) then
-        return true
-      end
-    end
-    return false
-  end
-
   return function(on_item, on_done)
     -- Initialize queue with depth tracking
     local queue = {}
     for _, root in ipairs(roots) do
-      table.insert(queue, { path = root, depth = 0 })
+      table.insert(queue, {
+        path = root,
+        depth = 0,
+        excludes = ignore.new(root, excludes), -- relative to the root, like rg and fd
+        gitignore = opts.respect_gitignore and ignore.inherited(root) or nil,
+      })
     end
 
     local active = 0
     local finished = false
     local visited = {} -- Track visited paths to prevent infinite loops
-    local gitignore_cache = {} -- Cache gitignore patterns per directory
 
     -- Forward declarations: these locals call each other from async callbacks,
     -- so they must be in scope before any of the bodies are compiled
@@ -363,7 +297,6 @@ local function build_uv_scanner(opts, roots)
       end
 
       local dir = dir_entry.path
-      local depth = dir_entry.depth
 
       -- Prevent infinite loops with symlinks (async)
       uv.fs_realpath(dir, function(err, real_path)
@@ -378,22 +311,27 @@ local function build_uv_scanner(opts, roots)
           return
         end
         visited[real_path] = true
-        process_directory_impl(dir, depth)
+        process_directory_impl(dir_entry)
       end)
     end
 
-    function process_directory_impl(dir, depth)
+    function process_directory_impl(dir_entry)
       if finished then
         return
       end
 
-      -- Load gitignore patterns for this directory if respecting gitignore
-      local gitignore_patterns = {}
-      if opts.respect_gitignore then
-        if not gitignore_cache[dir] then
-          gitignore_cache[dir] = load_gitignore_patterns(dir)
+      local dir, depth = dir_entry.path, dir_entry.depth
+      local gitignore = opts.respect_gitignore and ignore.enter(dir, dir_entry.gitignore) or nil
+
+      local function is_ignored(path, is_dir)
+        return ignore.is_ignored(dir_entry.excludes, path, is_dir) or ignore.is_ignored(gitignore, path, is_dir)
+      end
+
+      local function enqueue(path)
+        -- Only add directory to queue if we haven't exceeded max depth
+        if depth < max_depth then
+          table.insert(queue, { path = path, depth = depth + 1, excludes = dir_entry.excludes, gitignore = gitignore })
         end
-        gitignore_patterns = gitignore_cache[dir]
       end
 
       uv.fs_scandir(dir, function(err, handle)
@@ -413,22 +351,13 @@ local function build_uv_scanner(opts, roots)
               goto continue
             end
 
-            -- Skip excluded patterns
-            if should_exclude(full_path) then
-              goto continue
-            end
-
-            -- Skip gitignore patterns if respecting gitignore
-            if opts.respect_gitignore and matches_gitignore(full_path, gitignore_patterns) then
-              goto continue
-            end
-
             if type == "file" then
-              on_item(full_path)
+              if not is_ignored(full_path, false) then
+                on_item(full_path)
+              end
             elseif type == "directory" then
-              -- Only add directory to queue if we haven't exceeded max depth
-              if depth < max_depth then
-                table.insert(queue, { path = full_path, depth = depth + 1 })
+              if not is_ignored(full_path, true) then
+                enqueue(full_path)
               end
             elseif type == "link" and opts.follow_symlinks then
               -- For symlinks, check what they point to (with loop protection) - async.
@@ -438,11 +367,11 @@ local function build_uv_scanner(opts, roots)
               uv.fs_realpath(full_path, function(real_err, real_target)
                 if not real_err and real_target and not visited[real_target] then
                   uv.fs_stat(full_path, function(stat_err, stat)
-                    if not stat_err and stat then
+                    if not stat_err and stat and not is_ignored(full_path, stat.type == "directory") then
                       if stat.type == "file" then
                         on_item(full_path)
-                      elseif stat.type == "directory" and depth < max_depth then
-                        table.insert(queue, { path = full_path, depth = depth + 1 })
+                      elseif stat.type == "directory" then
+                        enqueue(full_path)
                       end
                     end
                     active = active - 1

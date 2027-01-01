@@ -780,6 +780,47 @@ for _, variant in ipairs(scanner_variants()) do
     end)
   end)
 
+  add(("scanner (%s) follows gitignore and exclude rules"):format(variant.name), function()
+    with_tmpdir(function(dir)
+      local function tree(base, paths)
+        for _, path in ipairs(paths) do
+          vim.fn.mkdir(vim.fs.dirname(base .. "/" .. path), "p")
+          vim.fn.writefile({ "x" }, base .. "/" .. path)
+        end
+      end
+      local function scan(root, extra)
+        local found, done = run_scanner(vim.tbl_extend("force", base_opts, variant.opts, extra or {}), { root })
+        ok(done, "scanner did not complete")
+        local names = vim.tbl_map(function(path)
+          return path:sub(#root + 2)
+        end, found)
+        table.sort(names)
+        return names
+      end
+
+      local repo = dir .. "/repo"
+      vim.fn.mkdir(repo .. "/.git/info", "p")
+      vim.fn.writefile({ "ref: refs/heads/main" }, repo .. "/.git/HEAD")
+      vim.fn.writefile({ "private" }, repo .. "/.git/info/exclude")
+      vim.fn.writefile({ "# comment", "log", "dist/", "/build", "*.tmp", "!keep.tmp", "docs/**/draft", "[ab].c" }, repo .. "/.gitignore")
+      tree(repo, { "catalog.md", "log", "dist/x", "sub/build", "build/x", "a.tmp", "keep.tmp", "docs/p/q/draft", "docs/final", "a.c", "c.c", "private" })
+      tree(repo, { "sub/dist", "sub/log", "sub/b.tmp", "sub/only", "only" })
+      vim.fn.writefile({ "!b.tmp", "/only" }, repo .. "/sub/.gitignore")
+
+      local expected = { "c.c", "catalog.md", "docs/final", "keep.tmp", "only", "sub/b.tmp", "sub/build", "sub/dist" }
+      eq(scan(repo), expected)
+      -- Starting below the repository root, the rules above still apply
+      eq(scan(repo .. "/sub"), { "b.tmp", "build", "dist" })
+      eq(scan(repo, { excludes = { "cat*", "/only", "sub/" } }), { "c.c", "docs/final", "keep.tmp" })
+      eq(#scan(repo, { respect_gitignore = false }), 17)
+
+      -- Outside a repository .gitignore means nothing
+      tree(dir .. "/plain", { "log", "other" })
+      vim.fn.writefile({ "log" }, dir .. "/plain/.gitignore")
+      eq(scan(dir .. "/plain"), { "log", "other" })
+    end)
+  end)
+
   add(("scanner (%s) survives chunked output without corrupting paths"):format(variant.name), function()
     with_tmpdir(function(dir)
       -- Enough long file names to exceed a single pipe read chunk, so paths

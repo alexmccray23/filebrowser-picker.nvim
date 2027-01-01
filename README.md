@@ -404,7 +404,7 @@ The plugin uses intelligent file discovery for optimal performance:
 ### Scanner Selection
 - **ripgrep** (`rg --files`): Excellent performance and regex-based exclusions  
 - **fd** (`fd-find`): Advanced .gitignore support and sophisticated filtering
-- **vim.uv**: Built-in scanner with no external dependencies
+- **vim.uv**: Built-in scanner with no external dependencies. Follows `.gitignore` and `.git/info/exclude`, but not `.ignore` files or your global gitignore
 
 ### Performance Features
 - **Streaming results**: Files appear as they're discovered, no waiting for full scan
