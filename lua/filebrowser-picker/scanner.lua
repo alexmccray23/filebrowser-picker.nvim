@@ -3,38 +3,41 @@ local M = {}
 
 local uv = vim.uv or vim.loop
 local has_executable = require("filebrowser-picker.util").has_executable
+local notify = require "filebrowser-picker.notify"
+
+-- Enough for any error message; an unreadable tree can print a line per directory
+local MAX_STDERR = 4096
 
 ---Spawn a process and stream output line by line
 ---@param cmd string
 ---@param args string[]
 ---@param on_line function(string)
----@param on_exit function(number)?
+---@param on_exit fun(code: number, stderr: string)?
 ---@param cwd string? working directory
 ---@return function cancel function
 local function spawn_streaming(cmd, args, on_line, on_exit, cwd)
   local stdout = uv.new_pipe(false)
   local stderr = uv.new_pipe(false)
-  local handle
+  local handle, spawn_err
 
-  -- The process can exit while stdout still has buffered data in flight, so
-  -- completion is only reported once both the exit code and stdout EOF arrive
+  -- The process can exit while its pipes still have buffered data in flight, so
+  -- completion is only reported once the exit code and both EOFs arrive
   local exit_code = nil
-  local stdout_done = false
+  local stdout_done, stderr_done = false, false
+  local errors = ""
   local function try_finish()
-    if exit_code ~= nil and stdout_done and on_exit then
+    if exit_code ~= nil and stdout_done and stderr_done and on_exit then
       local cb = on_exit
       on_exit = nil
-      cb(exit_code)
+      cb(exit_code, errors)
     end
   end
 
-  handle = uv.spawn(cmd, {
+  handle, spawn_err = uv.spawn(cmd, {
     args = args,
     stdio = { nil, stdout, stderr },
     cwd = cwd,
   }, function(code, _)
-    stderr:read_stop()
-    stderr:close()
     if handle and not handle:is_closing() then
       handle:close()
     end
@@ -46,7 +49,7 @@ local function spawn_streaming(cmd, args, on_line, on_exit, cwd)
     stdout:close()
     stderr:close()
     if on_exit then
-      on_exit(1)
+      on_exit(-1, tostring(spawn_err)) -- not a code the tools themselves use
     end
     return function() end
   end
@@ -91,13 +94,77 @@ local function spawn_streaming(cmd, args, on_line, on_exit, cwd)
     end
   end)
 
-  -- Consume stderr to prevent blocking
-  stderr:read_start(function() end)
+  -- Keep reading past the limit, or the process would block on a full pipe
+  stderr:read_start(function(err, data)
+    if err or not data then
+      stderr:read_stop()
+      stderr:close()
+      stderr_done = true
+      try_finish()
+    elseif #errors < MAX_STDERR then
+      errors = errors .. data
+    end
+  end)
 
   -- Return cancel function
   return function()
     if handle and not handle:is_closing() then
       handle:kill "sigterm"
+    end
+  end
+end
+
+---Build a scanner that runs a command in each root and streams the files it lists
+---@param cmd string
+---@param args string[]
+---@param roots string[]
+---@param empty_code? number Exit code meaning "no files", which is not an error
+---@return function
+local function build_command_scanner(cmd, args, roots, empty_code)
+  return function(on_item, on_done)
+    local cancelers = {}
+    local remaining = #roots
+    local finished = false
+    local reported = false
+
+    for _, root in ipairs(roots) do
+      local found = false
+      -- No positional path arg: both tools search the cwd (the root) by
+      -- default, and rg would prefix every line with "./" given an explicit "."
+      local cancel = spawn_streaming(cmd, args, function(line)
+        found = true
+        if not finished then
+          -- Output is relative to the root, make it absolute
+          on_item(vim.fs.joinpath(root, line))
+        end
+      end, function(code, stderr)
+        -- A failure that still listed files (such as one unreadable directory)
+        -- is not worth interrupting for. Bad arguments fail in every root, so
+        -- only the first failure is shown.
+        local message = vim.trim(stderr):match "^[^\r\n]+"
+        if code ~= 0 and code ~= empty_code and message and not found and not finished and not reported then
+          reported = true
+          vim.schedule(function()
+            notify.error(("File search failed (%s): %s"):format(cmd, (message:gsub("^" .. cmd .. ": ", ""))))
+          end)
+        end
+
+        remaining = remaining - 1
+        if remaining == 0 and not finished then
+          finished = true
+          on_done()
+        end
+      end, root)
+
+      table.insert(cancelers, cancel)
+    end
+
+    -- Return overall cancel function
+    return function()
+      finished = true
+      for _, cancel in ipairs(cancelers) do
+        cancel()
+      end
     end
   end
 end
@@ -141,38 +208,7 @@ local function build_fd_scanner(opts, roots)
     end
   end
 
-  return function(on_item, on_done)
-    local cancelers = {}
-    local remaining = #roots
-    local finished = false
-
-    for _, root in ipairs(roots) do
-      -- No positional args: fd searches the cwd (the root) by default
-      local cancel = spawn_streaming("fd", base_args, function(line)
-        if not finished then
-          -- fd outputs relative paths from the root, make them absolute
-          local full_path = vim.fs.joinpath(root, line)
-          on_item(full_path)
-        end
-      end, function(code)
-        remaining = remaining - 1
-        if remaining == 0 and not finished then
-          finished = true
-          on_done()
-        end
-      end, root)
-
-      table.insert(cancelers, cancel)
-    end
-
-    -- Return overall cancel function
-    return function()
-      finished = true
-      for _, cancel in ipairs(cancelers) do
-        cancel()
-      end
-    end
-  end
+  return build_command_scanner("fd", base_args, roots)
 end
 
 ---Build rg scanner
@@ -214,38 +250,7 @@ local function build_rg_scanner(opts, roots)
     table.insert(base_args, "!" .. pattern)
   end
 
-  return function(on_item, on_done)
-    local cancelers = {}
-    local remaining = #roots
-    local finished = false
-
-    for _, root in ipairs(roots) do
-      -- No positional path arg: rg searches the cwd (the root) by default,
-      -- and an explicit "." would prefix every output line with "./"
-      local cancel = spawn_streaming("rg", base_args, function(line)
-        if not finished then
-          -- rg outputs relative paths from the root, make them absolute
-          local full_path = vim.fs.joinpath(root, line)
-          on_item(full_path)
-        end
-      end, function(code)
-        remaining = remaining - 1
-        if remaining == 0 and not finished then
-          finished = true
-          on_done()
-        end
-      end, root)
-
-      table.insert(cancelers, cancel)
-    end
-
-    return function()
-      finished = true
-      for _, cancel in ipairs(cancelers) do
-        cancel()
-      end
-    end
-  end
+  return build_command_scanner("rg", base_args, roots, 1)
 end
 
 ---Build fallback uv scanner with bounded concurrency

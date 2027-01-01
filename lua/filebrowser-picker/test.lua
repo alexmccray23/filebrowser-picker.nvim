@@ -2136,6 +2136,42 @@ for _, variant in ipairs(scanner_variants()) do
         eq(scan { excludes = excludes, extra_rg_args = { "-g", "*.lua" }, extra_fd_args = { "-e", "lua" } }, { "deep.lua", "keep.lua" })
       end)
     end)
+
+    add(("scanner (%s) reports errors instead of an unexplained empty list"):format(variant.name), function()
+      with_tmpdir(function(dir)
+        write_file(dir .. "/one/file", "x")
+        write_file(dir .. "/two/file", "x")
+        vim.fn.mkdir(dir .. "/empty")
+        local function scan(args, scan_roots)
+          local messages, found, done = {}, nil, nil
+          with_file_ops({}, function(captured)
+            found, done = run_scanner(vim.tbl_extend("force", variant.opts, { extra_rg_args = args, extra_fd_args = args }), scan_roots)
+            vim.wait(50) -- let scheduled notifications arrive
+            messages = captured
+          end)
+          ok(done, "scanner did not complete")
+          return messages, #found
+        end
+
+        local messages = scan({ "--no-such-flag" }, { dir .. "/one", dir .. "/two" })
+        eq(#messages, 1, "expected one error for the whole scan: " .. vim.inspect(messages))
+        ok(messages[1]:find("--no-such-flag", 1, true), "error does not name the argument: " .. messages[1])
+        ok(not messages[1]:find "\n", "error should be a single line")
+
+        eq(scan({}, { dir .. "/empty" }), {}, "an empty directory is not an error")
+
+        messages = scan({}, { dir .. "/missing" })
+        eq(#messages, 1, "missing root not reported: " .. vim.inspect(messages))
+
+        -- One unreadable directory must not raise an error when files were found
+        uv.fs_chmod(dir .. "/two", 0)
+        local count
+        messages, count = scan({}, { dir })
+        uv.fs_chmod(dir .. "/two", tonumber("755", 8))
+        eq(messages, {})
+        ok(count >= 1, "readable files missing")
+      end)
+    end)
   end
 end
 
