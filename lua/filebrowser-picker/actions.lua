@@ -605,6 +605,44 @@ function M.rename(picker, item)
   end)
 end
 
+---Move a path with Snacks' LSP-aware rename and check that it really happened:
+---Snacks reports failure only through on_rename, and the underlying rename()
+---can succeed as a copy that leaves the original behind
+---@param from string
+---@param to string
+---@return boolean success
+---@return string? error
+local function move_path(from, to)
+  local moved = false
+  local ok, err = pcall(function()
+    local Snacks = require "snacks"
+    if Snacks.rename and Snacks.rename.rename_file then
+      Snacks.rename.rename_file {
+        from = from,
+        to = to,
+        on_rename = function(_, _, success)
+          moved = success
+        end,
+      }
+    else
+      local success, move_err = M._move_file(from, to)
+      moved = success or false
+      if not success then
+        error(move_err, 0)
+      end
+    end
+  end)
+
+  if not moved then
+    return false, not ok and tostring(err) or "could not be moved"
+  end
+  -- A case-only rename on a case-insensitive filesystem still finds `from`
+  if from:lower() ~= to:lower() and util.path_exists(from) then
+    return false, "copied, but the original could not be removed"
+  end
+  return true
+end
+
 ---Action: Move selected file(s) - supports multi-file selection
 ---@param picker any
 ---@param item? FileBrowserItem
@@ -650,19 +688,7 @@ function M.move(picker, item)
         if would_overwrite(from, to) then
           table.insert(errors, "Destination exists: " .. name)
         else
-          -- Use Snacks rename if available, fallback to libuv
-          local ok, err = pcall(function()
-            local Snacks = require "snacks"
-            if Snacks.rename and Snacks.rename.rename_file then
-              Snacks.rename.rename_file { from = from, to = to }
-            else
-              local success, move_err = M._move_file(from, to)
-              if not success then
-                error("Move failed: " .. (move_err or "unknown error"))
-              end
-            end
-          end)
-
+          local ok, err = move_path(from, to)
           if ok then
             moved_count = moved_count + 1
           else
@@ -696,25 +722,14 @@ function M.move(picker, item)
         return
       end
 
-      -- Use Snacks rename if available, fallback to libuv
-      local ok, err = pcall(function()
-        local Snacks = require "snacks"
-        if Snacks.rename and Snacks.rename.rename_file then
-          Snacks.rename.rename_file { from = single_item.file, to = dest_path }
-        else
-          local success, move_err = M._move_file(single_item.file, dest_path)
-          if not success then
-            error("Move failed: " .. (move_err or "unknown error"))
-          end
-        end
-      end)
-
+      local ok, err = move_path(single_item.file, dest_path)
       if ok then
         notify.success("Moved: " .. single_item.text .. " -> " .. vim.fn.fnamemodify(dest_path, ":t"))
-        picker:find { refresh = true }
       else
-        notify.error("Failed to move: " .. (err or "unknown error"))
+        notify.error("Failed to move " .. single_item.text .. ": " .. (err or "unknown error"))
       end
+      -- Refresh even on failure: a partial move can still have changed files
+      picker:find { refresh = true }
     end)
   end
 end
@@ -799,28 +814,23 @@ function M.paste(picker)
       return
     end
 
-    -- Use Snacks utility for reliable copying
-    local ok, err = pcall(function()
-      local Snacks = require "snacks"
-      if Snacks.picker and Snacks.picker.util and Snacks.picker.util.copy then
-        Snacks.picker.util.copy(files, target_dir)
+    -- Snacks.picker.util.copy does not report failures, so copy here
+    local pasted = 0
+    local errors = {}
+    for _, file in ipairs(files) do
+      file = vim.fs.normalize(file) -- also drops a trailing slash
+      local name = vim.fs.basename(file)
+      local copy_errors = M._copy_path(file, target_dir .. "/" .. name)
+      if #copy_errors == 0 then
+        pasted = pasted + 1
       else
-        -- Fallback to manual copy
-        for _, path in ipairs(files) do
-          local name = vim.fn.fnamemodify(path, ":t")
-          local dest = target_dir .. "/" .. name
-          M._copy_path(path, dest)
-        end
+        local more = #copy_errors > 1 and (" (and %d more)"):format(#copy_errors - 1) or ""
+        table.insert(errors, name .. ": " .. copy_errors[1] .. more)
       end
-    end)
-
-    if ok then
-      local item_word = #files == 1 and "file" or "files"
-      notify.success("Pasted " .. #files .. " " .. item_word)
-      picker:find { refresh = true }
-    else
-      notify.error("Failed to paste files: " .. (err or "unknown error"))
     end
+
+    notify.operation_result("pasted", pasted, #files, #errors > 0 and errors or nil)
+    picker:find { refresh = true }
   end)
 end
 
@@ -1022,64 +1032,67 @@ function M.get_actions()
   }
 end
 
----Cross-platform file copy using libuv
+---Copy a file or directory using libuv, without ever overwriting a file.
+---Directories are merged into existing ones and symlinks are followed. A failure
+---does not stop the rest of the copy.
 ---@param src string Source path
 ---@param dest string Destination path
+---@return string[] errors Empty when everything was copied
 function M._copy_path(src, dest)
-  local uv = vim.uv or vim.loop
-  local src_stat = uv.fs_stat(src)
+  local errors = {}
+  local parents = {} -- real paths being copied, to stop at symlink loops
 
-  if not src_stat then
-    error("Source file does not exist: " .. src)
-  end
-
-  if src_stat.type == "file" then
-    -- Copy file using libuv
-    local success, err = uv.fs_copyfile(src, dest)
-    if not success then
-      error("Failed to copy file: " .. (err or "unknown error"))
-    end
-  elseif src_stat.type == "directory" then
-    -- Recursively copy directory
-    M._copy_directory(src, dest)
-  else
-    error("Unsupported file type: " .. src_stat.type)
-  end
-end
-
----Recursively copy directory using libuv
----@param src_dir string Source directory
----@param dest_dir string Destination directory
-function M._copy_directory(src_dir, dest_dir)
-  local uv = vim.uv or vim.loop
-
-  -- Create destination directory
-  local success, err = uv.fs_mkdir(dest_dir, tonumber("755", 8))
-  if not success and err and not err:match "EEXIST" then
-    error("Failed to create directory: " .. dest_dir .. " (" .. err .. ")")
-  end
-
-  -- Copy directory contents
-  local handle = uv.fs_scandir(src_dir)
-  if not handle then
-    error("Failed to read directory: " .. src_dir)
-  end
-
-  while true do
-    local name, type = uv.fs_scandir_next(handle)
-    if not name then
-      break
+  local function copy(from, to)
+    local stat, err = uv.fs_stat(from)
+    if not stat then
+      table.insert(errors, err or ("cannot read " .. from))
+      return
     end
 
-    local src_path = vim.fs.joinpath(src_dir, name)
-    local dest_path = vim.fs.joinpath(dest_dir, name)
-
-    if type == "file" then
-      uv.fs_copyfile(src_path, dest_path)
-    elseif type == "directory" then
-      M._copy_directory(src_path, dest_path)
+    if stat.type == "file" then
+      local ok, copy_err = uv.fs_copyfile(from, to, { excl = true, ficlone = true })
+      if not ok then
+        table.insert(errors, util.path_exists(to) and ("already exists: " .. to) or copy_err or ("cannot copy " .. from))
+      end
+      return
+    elseif stat.type ~= "directory" then
+      table.insert(errors, ("unsupported file type (%s): %s"):format(stat.type, from))
+      return
     end
+
+    local real = uv.fs_realpath(from) or from
+    if parents[real] then
+      table.insert(errors, "symlink loop: " .. from)
+      return
+    elseif real == uv.fs_realpath(to) then
+      table.insert(errors, "already exists: " .. to)
+      return
+    end
+
+    if not util.is_directory(to) then
+      local ok, mkdir_err = uv.fs_mkdir(to, tonumber("755", 8))
+      if not ok then
+        table.insert(errors, mkdir_err or ("cannot create " .. to))
+        return
+      end
+    end
+
+    local handle, scan_err = uv.fs_scandir(from)
+    if not handle then
+      table.insert(errors, scan_err or ("cannot read " .. from))
+      return
+    end
+    parents[real] = true
+    local name = uv.fs_scandir_next(handle)
+    while name do
+      copy(from .. "/" .. name, to .. "/" .. name)
+      name = uv.fs_scandir_next(handle)
+    end
+    parents[real] = nil
   end
+
+  copy(src, dest)
+  return errors
 end
 
 ---Cross-platform file move using libuv

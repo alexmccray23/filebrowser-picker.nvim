@@ -1225,15 +1225,13 @@ add("paste refuses to copy a directory into itself", function()
     assert(uv.fs_symlink(dir .. "/a", dir .. "/link", { dir = true }))
     local saved = vim.fn.getreg '"'
     local copies = {}
+    local original_copy = actions._copy_path
     local ok_call, err = pcall(with_file_ops, { select = 2 }, function(messages)
-      -- Record instead of copying: the unguarded copy recurses ~2000 levels deep
-      package.loaded["snacks"].picker = {
-        util = {
-          copy = function(files, target)
-            table.insert(copies, { files = files, target = target })
-          end,
-        },
-      }
+      -- Record instead of copying: an unguarded copy recurses ~2000 levels deep
+      actions._copy_path = function(src, dest)
+        table.insert(copies, { src, dest })
+        return {}
+      end
       vim.fn.setreg('"', dir .. "/a", "l")
       for _, target in ipairs { "/a", "/a/sub", "/link" } do
         actions.paste(stub_picker(dir .. target))
@@ -1243,12 +1241,136 @@ add("paste refuses to copy a directory into itself", function()
 
       -- A sibling sharing the name prefix is not inside the source
       actions.paste(stub_picker(dir .. "/ab"))
-      eq(#copies, 1, "valid paste refused")
+      eq(copies, { { dir .. "/a", dir .. "/ab/a" } }, "valid paste refused")
+    end)
+    actions._copy_path = original_copy
+    vim.fn.setreg('"', saved)
+    if not ok_call then
+      error(err)
+    end
+  end)
+end)
+
+add("move reports failures instead of success", function()
+  with_tmpdir(function(dir)
+    write_file(dir .. "/a", "A")
+    write_file(dir .. "/b", "B")
+    write_file(dir .. "/blocker", "not a directory")
+    local a = { file = dir .. "/a", text = "a", dir = false }
+    local b = { file = dir .. "/b", text = "b", dir = false }
+
+    with_file_ops({ input = dir .. "/blocker/a" }, function(messages)
+      actions.move(stub_picker(dir), a)
+      ok(has_message(messages, "Failed to move a"), "no failure shown")
+      ok(not has_message(messages, "Moved"), "failed move reported as success")
+    end)
+
+    with_file_ops({ input = dir .. "/gone" }, function(messages)
+      package.loaded["snacks"].rename.rename_file = function()
+        error "mkdir failed"
+      end
+      actions.move(stub_picker(dir), a)
+      ok(has_message(messages, "mkdir failed"), "error hidden")
+      ok(not has_message(messages, "Moved"), "thrown error reported as success")
+    end)
+
+    -- rename() can copy and then fail to remove the original
+    with_file_ops({ input = dir .. "/copied" }, function(messages)
+      package.loaded["snacks"].rename.rename_file = function(opts)
+        uv.fs_copyfile(opts.from, opts.to)
+        opts.on_rename(opts.to, opts.from, true)
+      end
+      actions.move(stub_picker(dir), a)
+      ok(has_message(messages, "original could not be removed"), "leftover original not reported")
+      ok(not has_message(messages, "Moved"), "copy reported as a move")
+    end)
+
+    -- In a multi-file move only the files that moved are counted
+    vim.fn.mkdir(dir .. "/dst")
+    with_file_ops({ select = 2 }, function(messages)
+      local rename = package.loaded["snacks"].rename
+      local real_rename = rename.rename_file
+      rename.rename_file = function(opts)
+        if opts.from == a.file then
+          opts.on_rename(opts.to, opts.from, false)
+        else
+          real_rename(opts)
+        end
+      end
+      actions.move(stub_picker(dir .. "/dst", { a, b }))
+      ok(has_message(messages, "Moved 1 file"), "wrong success count: " .. vim.inspect(messages))
+      ok(has_message(messages, "failed (1/2)"), "failure not reported: " .. vim.inspect(messages))
+    end)
+    eq(file_content(dir .. "/dst/b"), "B")
+  end)
+end)
+
+add("paste reports what was not copied and never overwrites", function()
+  with_tmpdir(function(dir)
+    dir = assert(uv.fs_realpath(dir))
+    local src, dst = dir .. "/src", dir .. "/dst"
+    write_file(src .. "/new", "NEW")
+    write_file(src .. "/taken", "SRC")
+    write_file(src .. "/tree/one", "1")
+    write_file(src .. "/tree/sub/two", "2")
+    write_file(dst .. "/taken", "DST")
+    write_file(dst .. "/tree/one", "kept")
+
+    local saved = vim.fn.getreg '"'
+    local function paste(files, target)
+      local result
+      vim.fn.setreg('"', table.concat(files, "\n"), "l")
+      with_file_ops({ select = 2 }, function(messages)
+        actions.paste(stub_picker(target))
+        result = messages
+      end)
+      return result
+    end
+
+    local ok_call, err = pcall(function()
+      local messages = paste({ src .. "/new", src .. "/taken" }, dst)
+      eq(file_content(dst .. "/new"), "NEW")
+      eq(file_content(dst .. "/taken"), "DST", "existing file overwritten")
+      ok(has_message(messages, "Pasted 1 file"), "wrong success count: " .. vim.inspect(messages))
+      ok(has_message(messages, "taken: already exists"), "failure not reported: " .. vim.inspect(messages))
+
+      -- Directories merge: new files arrive, existing ones are kept and reported
+      messages = paste({ src .. "/tree/" }, dst)
+      eq(file_content(dst .. "/tree/one"), "kept")
+      eq(file_content(dst .. "/tree/sub/two"), "2")
+      ok(has_message(messages, "tree: already exists"), "conflict not reported: " .. vim.inspect(messages))
+      ok(not has_message(messages, "Pasted"), "partial copy reported as success")
+
+      -- Into the directory it came from: one clear error, not one per file
+      messages = paste({ src .. "/tree" }, src)
+      eq(#messages, 1)
+      ok(not has_message(messages, "more)"), "one error per file: " .. messages[1])
+
+      messages = paste({ src .. "/tree" }, dir)
+      eq(file_content(dir .. "/tree/sub/two"), "2")
+      eq(messages, { "[FileBrowser] Pasted 1 file" })
     end)
     vim.fn.setreg('"', saved)
     if not ok_call then
       error(err)
     end
+  end)
+end)
+
+add("_copy_path follows symlinks but stops at loops", function()
+  with_tmpdir(function(dir)
+    write_file(dir .. "/src/file", "x")
+    write_file(dir .. "/outside/file", "y")
+    assert(uv.fs_symlink(dir .. "/outside", dir .. "/src/link", { dir = true }))
+    eq(actions._copy_path(dir .. "/src", dir .. "/clean"), {})
+    eq(file_content(dir .. "/clean/link/file"), "y")
+
+    assert(uv.fs_symlink(dir .. "/src", dir .. "/src/loop", { dir = true }))
+    assert(uv.fs_symlink(dir .. "/missing", dir .. "/src/broken"))
+    local errors = actions._copy_path(dir .. "/src", dir .. "/copy")
+    eq(#errors, 2, "loop and broken link should be reported: " .. vim.inspect(errors))
+    eq(file_content(dir .. "/copy/file"), "x", "rest of the directory not copied")
+    eq(uv.fs_lstat(dir .. "/copy/loop"), nil, "symlink loop followed")
   end)
 end)
 
