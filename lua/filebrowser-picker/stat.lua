@@ -4,10 +4,6 @@ local M = {}
 local uv = vim.uv or vim.loop
 local util = require "filebrowser-picker.util"
 
--- Size formatting with units similar to telescope-file-browser
-local SIZE_TYPES = { "", "K", "M", "G", "T", "P", "E", "Z" }
-local YEAR = os.date "%Y"
-
 -- Highlight groups for different stat components (matching telescope-file-browser.nvim)
 local SIZE_HL = "String" -- same as TelescopePreviewSize
 local DATE_HL = "Directory" -- same as TelescopePreviewDate
@@ -57,22 +53,6 @@ local color_hash = {
   ["-"] = "NonText", -- same as TelescopePreviewHyphen
 }
 
-local mode_perm_map = {
-  ["0"] = { "-", "-", "-" },
-  ["1"] = { "-", "-", "x" },
-  ["2"] = { "-", "w", "-" },
-  ["3"] = { "-", "w", "x" },
-  ["4"] = { "r", "-", "-" },
-  ["5"] = { "r", "-", "x" },
-  ["6"] = { "r", "w", "-" },
-  ["7"] = { "r", "w", "x" },
-}
-
-local mode_type_map = {
-  ["directory"] = "d",
-  ["link"] = "l",
-}
-
 M.mode = {
   width = 10,
   right_justify = false,
@@ -80,7 +60,7 @@ M.mode = {
     -- Use cached mode when available to avoid per-row fs_stat during rendering
     local mode = item and item.mode
     if not mode then
-      local st = (vim.uv or vim.loop).fs_lstat(item.file)
+      local st = uv.fs_lstat(item.file)
       if not st then
         return { "----------", MODE_HL }
       end

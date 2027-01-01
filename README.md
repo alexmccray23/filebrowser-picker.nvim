@@ -664,7 +664,7 @@ The project includes comprehensive tooling for development:
 ### Static Analysis
 
 - **StyLua**: Code formatting with `stylua.toml` configuration
-- **Selene**: Lua linting with `selene.toml` configuration
+- **Selene**: Lua linting with `selene.toml` configuration (run `selene lua/ plugin/`; the released builds cannot parse `goto`)
 - **GitHub Actions**: Automated CI running `stylua --check` and selene linting
 
 ### File Operations via libuv

@@ -1,0 +1,12 @@
+---
+# Standard library definition for selene.toml.
+# Release builds of selene only parse Lua 5.1 syntax, so "goto" does not lint.
+name: vim
+base: lua51
+globals:
+  vim:
+    any: true
+  Snacks:
+    any: true
+  bit: # LuaJIT
+    any: true

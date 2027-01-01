@@ -129,7 +129,6 @@ local function install_format_patch(actions, util_mod, stat_mod, git_mod)
     local stat_width = stat_mod.calculate_stat_width(display_stat)
 
     local win_w = cached_win_width()
-    local filename_width = #item.text + 2 -- icon + space
     local reserved = stat_width + 3 -- git + margins
     local avail = math.max(0, math.floor(win_w * 0.99) - reserved)
     local name_max = math.max(8, avail - 4) -- keep some air

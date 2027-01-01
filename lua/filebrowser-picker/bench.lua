@@ -43,7 +43,7 @@ function M.profile_scanners(opts)
 
     if scan_fn then
       -- Run the scan
-      scan_fn(function(file_path)
+      scan_fn(function()
         file_count = file_count + 1
       end, function()
         completed = true

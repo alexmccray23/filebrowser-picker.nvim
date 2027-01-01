@@ -252,19 +252,15 @@ function M.delete_items(selected_items, opts, on_complete)
       })
 
       -- Skip non-empty directories if not in recursive mode
-      if recursive_mode == "files_only" and is_non_empty_directory(item) then
-        goto continue
+      if recursive_mode ~= "files_only" or not is_non_empty_directory(item) then
+        local ok, err = delete_single_item(item, delete_opts)
+
+        if ok then
+          deleted_count = deleted_count + 1
+        else
+          table.insert(errors, item.text .. ": " .. (err or "unknown error"))
+        end
       end
-
-      local ok, err = delete_single_item(item, delete_opts)
-
-      if ok then
-        deleted_count = deleted_count + 1
-      else
-        table.insert(errors, item.text .. ": " .. (err or "unknown error"))
-      end
-
-      ::continue::
     end
 
     -- Report results

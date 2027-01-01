@@ -1,3 +1,6 @@
+-- Tests require modules locally on purpose, often after stubbing something
+--# selene: allow(shadowing)
+
 local M = {}
 
 local uv = vim.uv or vim.loop
@@ -1285,6 +1288,7 @@ local function with_file_ops(answers, fn)
     },
   }
   with_overrides({
+    -- selene: allow(global_usage)
     { _G, "Snacks", snacks },
     { package.loaded, "snacks", snacks },
     {

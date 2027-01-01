@@ -3,7 +3,6 @@ local M = {}
 -- Import modules
 local config = require "filebrowser-picker.config"
 local actions = require "filebrowser-picker.actions"
-local util = require "filebrowser-picker.util"
 local roots = require "filebrowser-picker.roots"
 local finder = require "filebrowser-picker.finder"
 local history = require "filebrowser-picker.history"

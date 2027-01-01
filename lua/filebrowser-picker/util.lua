@@ -389,7 +389,7 @@ function M.scan_directory_async(dir, opts, callback)
             end
           end
 
-          for _, entry in ipairs(entries) do
+          local function process_entry(entry)
             local name = entry.name
             local entry_type = entry.type
             local path = dir .. "/" .. name
@@ -398,7 +398,7 @@ function M.scan_directory_async(dir, opts, callback)
             -- Skip hidden files if not configured to show them
             if not opts.hidden and hidden then
               complete_entry()
-              goto continue
+              return
             end
 
             -- Async stat call to avoid blocking on network filesystems
@@ -417,8 +417,10 @@ function M.scan_directory_async(dir, opts, callback)
                 complete_entry()
               end)
             end)
+          end
 
-            ::continue::
+          for _, entry in ipairs(entries) do
+            process_entry(entry)
           end
         else
           -- Done reading all entries
@@ -460,21 +462,15 @@ function M.scan_directory(dir, opts)
       break
     end
 
-    local path = dir .. "/" .. name
-    local hidden = M.is_hidden(name)
-
     -- Skip hidden files if not configured to show them
-    if not opts.hidden and hidden then
-      goto continue
+    if opts.hidden or not M.is_hidden(name) then
+      local path = dir .. "/" .. name
+      -- Fall back to lstat so broken symlinks are listed
+      local stat = uv.fs_stat(path) or uv.fs_lstat(path)
+      if stat then
+        table.insert(items, make_item(path, name, type, stat, opts))
+      end
     end
-
-    -- Fall back to lstat so broken symlinks are listed
-    local stat = uv.fs_stat(path) or uv.fs_lstat(path)
-    if stat then
-      table.insert(items, make_item(path, name, type, stat, opts))
-    end
-
-    ::continue::
   end
 
   -- Sort items with configurable sort field
@@ -545,7 +541,6 @@ function M.get_git_root(dir)
   end
 
   -- Walk up directory tree to find git root (async-safe)
-  local uv = vim.uv or vim.loop
   local current = dir
   local git_root = nil
 
@@ -585,7 +580,6 @@ function M.get_initial_directory(opts_cwd)
 
   -- Check if buffer has a valid file path (async-safe)
   if buf_name and buf_name ~= "" then
-    local uv = vim.uv or vim.loop
     local stat = uv.fs_stat(buf_name)
     if stat and stat.type == "file" then
       local buf_dir = vim.fn.fnamemodify(buf_name, ":p:h")

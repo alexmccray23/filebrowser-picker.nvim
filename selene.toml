@@ -1,0 +1,5 @@
+std = "vim"
+
+[lints]
+# Snacks keymaps and with_overrides() entries mix positional and named fields
+mixed_table = "allow"

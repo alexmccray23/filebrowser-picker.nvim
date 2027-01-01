@@ -306,7 +306,7 @@ local function build_uv_scanner(opts, roots)
       local dir = dir_entry.path
 
       -- Prevent infinite loops with symlinks (async)
-      uv.fs_realpath(dir, function(err, real_path)
+      uv.fs_realpath(dir, function(_, real_path)
         real_path = real_path or dir
         if visited[real_path] then
           -- This directory was counted as active by process_next; release it
@@ -341,6 +341,52 @@ local function build_uv_scanner(opts, roots)
         end
       end
 
+      local function visit(name, type)
+        local full_path = vim.fs.joinpath(dir, name)
+
+        -- Skip hidden files if not requested
+        if not opts.hidden and is_hidden(name) then
+          return
+        end
+
+        if type == "file" then
+          if not is_ignored(full_path, false) then
+            on_item(full_path)
+          end
+        elseif type == "directory" then
+          if not is_ignored(full_path, true) then
+            enqueue(full_path)
+          end
+        elseif type == "link" and opts.follow_symlinks then
+          -- For symlinks, check what they point to (with loop protection) - async.
+          -- Count the resolution as active work so the scan neither finishes
+          -- before the callbacks land nor drops directories they enqueue.
+          active = active + 1
+          uv.fs_realpath(full_path, function(real_err, real_target)
+            if not real_err and real_target and not visited[real_target] then
+              uv.fs_stat(full_path, function(stat_err, stat)
+                if not stat_err and stat and not is_ignored(full_path, stat.type == "directory") then
+                  if stat.type == "file" then
+                    on_item(full_path)
+                  elseif stat.type == "directory" then
+                    enqueue(full_path)
+                  end
+                end
+                active = active - 1
+                if not finished then
+                  process_next()
+                end
+              end)
+            else
+              active = active - 1
+              if not finished then
+                process_next()
+              end
+            end
+          end)
+        end
+      end
+
       uv.fs_scandir(dir, function(err, handle)
         active = active - 1
 
@@ -350,52 +396,7 @@ local function build_uv_scanner(opts, roots)
             if not name then
               break
             end
-
-            local full_path = vim.fs.joinpath(dir, name)
-
-            -- Skip hidden files if not requested
-            if not opts.hidden and is_hidden(name) then
-              goto continue
-            end
-
-            if type == "file" then
-              if not is_ignored(full_path, false) then
-                on_item(full_path)
-              end
-            elseif type == "directory" then
-              if not is_ignored(full_path, true) then
-                enqueue(full_path)
-              end
-            elseif type == "link" and opts.follow_symlinks then
-              -- For symlinks, check what they point to (with loop protection) - async.
-              -- Count the resolution as active work so the scan neither finishes
-              -- before the callbacks land nor drops directories they enqueue.
-              active = active + 1
-              uv.fs_realpath(full_path, function(real_err, real_target)
-                if not real_err and real_target and not visited[real_target] then
-                  uv.fs_stat(full_path, function(stat_err, stat)
-                    if not stat_err and stat and not is_ignored(full_path, stat.type == "directory") then
-                      if stat.type == "file" then
-                        on_item(full_path)
-                      elseif stat.type == "directory" then
-                        enqueue(full_path)
-                      end
-                    end
-                    active = active - 1
-                    if not finished then
-                      process_next()
-                    end
-                  end)
-                else
-                  active = active - 1
-                  if not finished then
-                    process_next()
-                  end
-                end
-              end)
-            end
-
-            ::continue::
+            visit(name, type)
           end
         end
 

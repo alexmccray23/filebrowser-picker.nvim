@@ -348,7 +348,6 @@ function M.goto_project_root(picker)
   local function find_git_root(path)
     while path and path ~= "/" do
       -- Use async-safe directory check
-      local uv = vim.uv or vim.loop
       local stat = uv.fs_stat(path .. "/.git")
       if stat and stat.type == "directory" then
         return path
@@ -955,7 +954,7 @@ function M.goto_project_root_with_state(picker, state)
 end
 
 ---Placeholder for cycle_roots - replaced by roots module
-function M.cycle_roots(picker)
+function M.cycle_roots()
   -- Implemented by roots module in init.lua
 end
 
@@ -1028,7 +1027,6 @@ function M.get_actions()
     end,
     toggle_size_format = function(picker)
       if picker.opts and picker.opts.opts then
-        local formats = { "auto", "bytes" }
         local current = picker.opts.opts.size_format or "auto"
         local new_format = current == "auto" and "bytes" or "auto"
         picker.opts.opts.size_format = new_format
