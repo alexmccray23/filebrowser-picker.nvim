@@ -109,7 +109,7 @@ function M.create_actions(state, ui_select)
     if new_idx then
       state.idx = new_idx
     end
-    picker:set_cwd(new_root or active_root())
+    util.set_picker_cwd(picker, new_root or active_root())
     picker.title = M.title_for(state.idx, state.roots, new_root)
     picker:update_titles()
     picker:find { refresh = true }
@@ -231,7 +231,7 @@ function M.create_actions(state, ui_select)
           -- Navigate to selected directory
           local current = picker:cwd()
           if current ~= choice then
-            picker:set_cwd(choice)
+            util.set_picker_cwd(picker, choice)
             picker:find { refresh = true }
           end
         end

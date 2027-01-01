@@ -177,7 +177,7 @@ local function navigate_to_directory(picker, path, state, update_title)
   end
 
   -- Change picker's working directory (following snacks explorer pattern)
-  picker:set_cwd(path)
+  util.set_picker_cwd(picker, path)
 
   -- Update the picker title if requested (let caller handle complex titles)
   if update_title then
@@ -918,7 +918,7 @@ end
 function M.goto_previous_dir_with_state(picker, state)
   if state.prev_dir and state.prev_dir ~= picker:cwd() then
     local tmp = picker:cwd()
-    picker:set_cwd(state.prev_dir)
+    util.set_picker_cwd(picker, state.prev_dir)
     state.prev_dir = tmp
     -- Title updates handled by caller
     picker:find { refresh = true }

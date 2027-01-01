@@ -1253,6 +1253,146 @@ add("paste refuses to copy a directory into itself", function()
 end)
 
 -- ============================================================================
+-- Picker integration regression tests
+-- ============================================================================
+
+add("file finder abort cancels the scan and keeps the dying task on close", function()
+  local finder = require "filebrowser-picker.finder"
+  local scanner = require "filebrowser-picker.scanner"
+  local cancelled = false
+  local task = { handlers = {} }
+  function task:on(event, cb)
+    self.handlers[event] = cb
+  end
+  function task:resume() end
+  function task:suspend()
+    error "suspended" -- leave the finder at its first wait, as a real close does
+  end
+  local queue = {
+    empty = function()
+      return true
+    end,
+    clear = function() end,
+  }
+
+  with_overrides({
+    {
+      package.loaded,
+      "snacks.picker.util.async",
+      {
+        running = function()
+          return task
+        end,
+      },
+    },
+    {
+      package.loaded,
+      "snacks.picker.util.queue",
+      {
+        new = function()
+          return queue
+        end,
+      },
+    },
+    {
+      scanner,
+      "build_scanner",
+      function()
+        return function()
+          return function()
+            cancelled = true
+          end
+        end
+      end,
+    },
+  }, function()
+    local picker = { closed = true, finder = { task = "nop" } }
+    local find = finder.start_scanner({ use_file_finder = true }, { roots = { "/" }, idx = 1 }, { picker = picker })
+    pcall(find, function() end)
+    task.handlers.abort()
+    ok(cancelled, "scan not cancelled")
+    eq(picker.finder.task, task, "close-race workaround not applied")
+  end)
+end)
+
+add("navigation records history and resume_last reopens there", function()
+  with_tmpdir(function(dir)
+    dir = assert(uv.fs_realpath(dir))
+    for _, name in ipairs { "/one/deep", "/two" } do
+      vim.fn.mkdir(dir .. name, "p")
+    end
+    local fb = require "filebrowser-picker"
+    local history = require "filebrowser-picker.history"
+    local history_file = dir .. "/history"
+    local changes, emitted = {}, 0
+
+    -- Just enough of a picker to run the real actions; like snacks, it knows
+    -- nothing about on_cwd_change
+    local function fake_pick(opts)
+      local cwd = normalize(opts.cwd)
+      return {
+        opts = opts,
+        cwd = function()
+          return cwd
+        end,
+        set_cwd = function(_, new_cwd)
+          cwd = normalize(new_cwd)
+        end,
+        find = function() end,
+        update_titles = function() end,
+        input = { set = function() end },
+      }
+    end
+
+    local autocmd = vim.api.nvim_create_autocmd("User", {
+      pattern = "FilebrowserDirChanged",
+      callback = function()
+        emitted = emitted + 1
+      end,
+    })
+    local ok_call, err = pcall(with_overrides, { { package.loaded, "snacks", { picker = { pick = fake_pick } } } }, function()
+      local base = { history_file = history_file, git_status = false }
+      fb.setup(base)
+      local picker = fb.file_browser {
+        cwd = dir .. "/one/deep",
+        on_dir_change = function(path)
+          table.insert(changes, path)
+        end,
+      }
+      local act = picker.opts.actions
+      act.goto_parent(picker)
+      act.confirm(picker, { file = dir .. "/one/deep", text = "deep", dir = true })
+      act.goto_previous_dir(picker)
+      eq(changes, { dir .. "/one", dir .. "/one/deep", dir .. "/one" })
+      eq(emitted, 3, "DirChanged event count")
+
+      local resumed = fb.file_browser { resume_last = true }
+      eq(normalize(resumed.opts.cwd), dir .. "/one", "resume_last ignored navigation")
+
+      changes = {}
+      picker = fb.file_browser {
+        roots = { dir .. "/one", dir .. "/two" },
+        on_dir_change = function(path)
+          table.insert(changes, path)
+        end,
+      }
+      picker.opts.actions.cycle_roots(picker)
+      picker.opts.actions.root_add_here(picker) -- same directory: no change
+      eq(changes, { dir .. "/two" }, "root changes not tracked")
+
+      history.add_to_history("/", history_file)
+      eq(history.get_last_dir(history_file), "/", "filesystem root not resumable")
+    end)
+    vim.api.nvim_del_autocmd(autocmd)
+    history.clear_history(history_file)
+    fb.setup()
+    if not ok_call then
+      error(err)
+    end
+  end)
+end)
+
+-- ============================================================================
 -- Runner
 -- ============================================================================
 

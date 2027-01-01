@@ -247,7 +247,8 @@ function M.file_browser(opts)
       finder.create_cleanup_function(state)(picker)
     end,
 
-    -- Track directory changes for history and emit events
+    -- Track directory changes for history and emit events. This is our own
+    -- option, not a snacks one: util.set_picker_cwd calls it
     on_cwd_change = function(new_cwd)
       if opts.resume_last or opts.history_file then
         history.add_to_history(new_cwd, opts.history_file)

@@ -136,6 +136,21 @@ function M.is_within(path, dir)
   return real_path == real_dir or vim.startswith(real_path, (real_dir:gsub("/$", "")) .. "/")
 end
 
+---Change a picker's directory and run its `on_cwd_change` callback. Snacks has
+---no hook for this, so all directory changes must go through here for history
+---and the DirChanged event to work.
+---@param picker any
+---@param dir string
+function M.set_picker_cwd(picker, dir)
+  local previous = picker:cwd()
+  picker:set_cwd(dir)
+  local current = picker:cwd() -- normalized by snacks
+  local on_cwd_change = picker.opts and picker.opts.on_cwd_change
+  if on_cwd_change and current ~= previous then
+    on_cwd_change(current)
+  end
+end
+
 ---Check if an item is the "../" navigation row. File names cannot contain a
 ---slash, so the text is unambiguous. File operations must skip this row: it
 ---points at the parent of the directory being browsed.

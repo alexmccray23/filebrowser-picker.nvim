@@ -18,6 +18,21 @@ local function ui_select(items, prompt, callback)
   vim.ui.select(items, { prompt = prompt or "Select" }, callback)
 end
 
+---Work around a snacks.nvim close race (present as of 2026-07): when a
+---picker closes while a finder coroutine is still suspended, the scheduled
+---`finder:close()` swaps `finder.task` for a nop before the aborted
+---coroutine dies. Snacks' finder "done" handler then reads the nop task
+---(`aborted()` = false) and derefs the already-nil'd `picker.matcher`.
+---Pointing `finder.task` back at the dying aborted task makes the handler
+---skip the torn-down picker. Only safe/needed when the picker is closed.
+---@param picker any
+---@param task any The aborted snacks Async task being torn down
+local function restore_task_if_closed(picker, task)
+  if picker and picker.closed and picker.finder then
+    picker.finder.task = task
+  end
+end
+
 ---Start file scanner for file finder mode
 ---
 ---Returns a snacks async finder: a function that runs inside the picker's
@@ -126,21 +141,6 @@ function M.start_scanner(opts, state, ctx, setup_git_callback)
         end
       end
     end
-  end
-end
-
----Work around a snacks.nvim close race (present as of 2026-07): when a
----picker closes while a finder coroutine is still suspended, the scheduled
----`finder:close()` swaps `finder.task` for a nop before the aborted
----coroutine dies. Snacks' finder "done" handler then reads the nop task
----(`aborted()` = false) and derefs the already-nil'd `picker.matcher`.
----Pointing `finder.task` back at the dying aborted task makes the handler
----skip the torn-down picker. Only safe/needed when the picker is closed.
----@param picker any
----@param task any The aborted snacks Async task being torn down
-local function restore_task_if_closed(picker, task)
-  if picker and picker.closed and picker.finder then
-    picker.finder.task = task
   end
 end
 

@@ -256,6 +256,9 @@ function M.add_to_history(dir, history_file)
 
   -- Normalize path
   dir = vim.fn.fnamemodify(dir, ":p"):gsub("/$", "")
+  if dir == "" then
+    dir = "/"
+  end
 
   local session, file = session_for(history_file)
   local history = session.history
