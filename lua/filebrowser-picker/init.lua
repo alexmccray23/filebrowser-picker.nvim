@@ -115,7 +115,13 @@ end
 ---Open the file browser picker
 ---@param opts? FileBrowserPicker.Config
 function M.file_browser(opts)
-  opts = vim.tbl_deep_extend("force", M.config, opts or {})
+  local call_opts = opts or {}
+  opts = vim.tbl_deep_extend("force", M.config, call_opts)
+
+  -- A directory requested for this call beats roots configured in setup()
+  if call_opts.cwd and not call_opts.roots then
+    opts.roots = nil
+  end
 
   local ok, Snacks = pcall(require, "snacks")
   if not ok then

@@ -13,6 +13,27 @@ M.events = {
   FILE_RENAMED = "FilebrowserFileRenamed",
 }
 
+---Copy event data into a form nvim_exec_autocmds accepts. It rejects tables
+---mixing list items and named keys, such as the keymap `{ "yank", mode = "n" }`,
+---so list items in those get string keys: `{ ["1"] = "yank", mode = "n" }`.
+---@param value any
+---@return any
+local function to_event_data(value)
+  if type(value) ~= "table" then
+    return value
+  end
+  local count = 0
+  for _ in pairs(value) do
+    count = count + 1
+  end
+  local is_list = count == #value
+  local copy = {}
+  for k, v in pairs(value) do
+    copy[is_list and k or tostring(k)] = to_event_data(v)
+  end
+  return copy
+end
+
 ---Emit a User autocommand for the given event
 ---@param event string Event name
 ---@param data? table Event data to pass
@@ -20,7 +41,7 @@ function M.emit(event, data)
   -- Create User autocommand
   vim.api.nvim_exec_autocmds("User", {
     pattern = event,
-    data = data or {},
+    data = to_event_data(data or {}),
   })
 end
 

@@ -1395,6 +1395,127 @@ add("navigation records history and resume_last reopens there", function()
   end)
 end)
 
+add("an explicit cwd beats roots configured in setup", function()
+  with_tmpdir(function(dir)
+    dir = assert(uv.fs_realpath(dir))
+    for _, name in ipairs { "/one", "/two", "/three" } do
+      vim.fn.mkdir(dir .. name)
+    end
+    local fb = require "filebrowser-picker"
+    local history = require "filebrowser-picker.history"
+    local history_file = dir .. "/history"
+    local snacks = {
+      picker = {
+        pick = function(opts)
+          return opts
+        end,
+      },
+    }
+    local ok_call, err = pcall(with_overrides, { { package.loaded, "snacks", snacks } }, function()
+      fb.setup { roots = { dir .. "/one", dir .. "/two" }, history_file = history_file, git_status = false }
+      local opened = fb.open_at(dir .. "/three")
+      eq(normalize(opened.cwd), dir .. "/three", "open_at ignored its path")
+      eq(opened.opts.use_file_finder, false, "single directory should be browsed, not searched")
+
+      eq(normalize(fb.file_browser().cwd), dir .. "/one", "configured roots not used by default")
+      local both = fb.file_browser { cwd = dir .. "/three", roots = { dir .. "/two" } }
+      eq(normalize(both.cwd), dir .. "/two", "roots passed in the call should still win")
+      eq(#fb.config.roots, 2, "configured roots modified")
+    end)
+    history.clear_history(history_file)
+    fb.setup()
+    if not ok_call then
+      error(err)
+    end
+  end)
+end)
+
+add("table-form keymaps open the picker and keep their mode", function()
+  with_tmpdir(function(dir)
+    local fb = require "filebrowser-picker"
+    local keymap = { "yank", mode = "n" }
+    local entered, event_opts
+    local snacks = {
+      picker = {
+        pick = function(opts)
+          return opts
+        end,
+      },
+    }
+    local autocmd = vim.api.nvim_create_autocmd("User", {
+      pattern = "FilebrowserEnter",
+      callback = function(ev)
+        event_opts = ev.data.args[1]
+      end,
+    })
+    local ok_call, err = pcall(with_overrides, { { package.loaded, "snacks", snacks } }, function()
+      local opened = fb.file_browser {
+        cwd = dir,
+        keymaps = { ["<C-y>"] = keymap },
+        on_enter = function(opts)
+          entered = opts
+        end,
+      }
+      eq(opened.win.input.keys["<C-y>"], { "yank", mode = "n" })
+      eq(entered.keymaps["<C-y>"], { "yank", mode = "n" }, "callback should get the original form")
+      eq(event_opts.keymaps["<C-y>"], { ["1"] = "yank", mode = "n" })
+      eq(event_opts.keymaps["<CR>"], "confirm")
+    end)
+    vim.api.nvim_del_autocmd(autocmd)
+    if not ok_call then
+      error(err)
+    end
+  end)
+end)
+
+add("file finder passes scanner options through", function()
+  local finder = require "filebrowser-picker.finder"
+  local seen
+  with_overrides({
+    {
+      scanner,
+      "build_scanner",
+      function(scan_opts)
+        seen = scan_opts
+      end,
+    },
+  }, function()
+    local opts = { use_file_finder = true, excludes = { "*.tmp" }, extra_rg_args = { "--one" }, extra_fd_args = { "--two" } }
+    finder.start_scanner(opts, { roots = { "/" }, idx = 1 }, nil)
+  end)
+  eq(seen.excludes, { "*.tmp" })
+  eq(seen.extra_rg_args, { "--one" })
+  eq(seen.extra_fd_args, { "--two" })
+end)
+
+for _, variant in ipairs(scanner_variants()) do
+  -- The built-in scanner takes no extra arguments and only matches plain names
+  if variant.name ~= "uv" then
+    add(("scanner (%s) applies excludes and extra arguments"):format(variant.name), function()
+      with_tmpdir(function(dir)
+        for _, path in ipairs { "/keep.lua", "/skip.lua", "/note.tmp", "/build/out.lua", "/a/b/deep.lua" } do
+          write_file(dir .. path, "x")
+        end
+        local function scan(opts)
+          local found, done = run_scanner(vim.tbl_extend("force", variant.opts, opts), { dir })
+          ok(done, "scanner did not complete")
+          local names = vim.tbl_map(vim.fs.basename, found)
+          table.sort(names)
+          return names
+        end
+
+        local excludes = { "*.tmp", "build/*", "skip.lua" }
+        eq(scan { excludes = excludes }, { "deep.lua", "keep.lua" })
+        -- Overrides the scanner's own --max-depth, as the README suggests
+        local depth = { "--max-depth", "1" }
+        eq(scan { extra_rg_args = depth, extra_fd_args = depth }, { "keep.lua", "note.tmp", "skip.lua" })
+        -- An extra include glob must not bring excluded files back
+        eq(scan { excludes = excludes, extra_rg_args = { "-g", "*.lua" }, extra_fd_args = { "-e", "lua" } }, { "deep.lua", "keep.lua" })
+      end)
+    end)
+  end
+end
+
 -- ============================================================================
 -- Runner
 -- ============================================================================

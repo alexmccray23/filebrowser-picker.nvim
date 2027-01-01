@@ -57,6 +57,8 @@ function M.start_scanner(opts, state, ctx, setup_git_callback)
     use_fd = opts.use_fd,
     use_rg = opts.use_rg,
     excludes = opts.excludes,
+    extra_fd_args = opts.extra_fd_args,
+    extra_rg_args = opts.extra_rg_args,
     git_status = opts.git_status,
     max_depth = opts.max_depth,
   }

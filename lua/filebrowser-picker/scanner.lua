@@ -207,6 +207,13 @@ local function build_rg_scanner(opts, roots)
     end
   end
 
+  -- Add excludes last: rg lets later globs win, so an extra `-g "*.lua"`
+  -- would otherwise bring excluded files back
+  for _, pattern in ipairs(opts.excludes or {}) do
+    table.insert(base_args, "--glob")
+    table.insert(base_args, "!" .. pattern)
+  end
+
   return function(on_item, on_done)
     local cancelers = {}
     local remaining = #roots

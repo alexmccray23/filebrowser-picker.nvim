@@ -294,6 +294,7 @@ require("filebrowser-picker").setup({
   keymaps = {
     -- override defaults here
     -- ["<C-custom>"] = "action_name"
+    -- ["<C-custom>"] = { "action_name", mode = "n" }  -- choose the mode(s)
   }
 })
 ```

@@ -27,7 +27,7 @@ local util = require "filebrowser-picker.util"
 ---@field extra_fd_args? string[] Extra arguments to pass to fd command (default: {})
 ---@field extra_rg_args? string[] Extra arguments to pass to rg command (default: {})
 ---@field icons? table Icon configuration
----@field keymaps? table<string, string> Key mappings
+---@field keymaps? table<string, string|table> Key mappings: action name, or { action, mode = ... } to choose the modes
 ---@field dynamic_layout? boolean Use dynamic layout switching based on window width (default: true)
 ---@field layout_width_threshold? number Minimum width for default layout, switches to vertical below this (default: 120)
 ---@field replace_netrw? boolean Replace netrw with the file browser (default: false)
