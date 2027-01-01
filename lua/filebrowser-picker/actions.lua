@@ -490,14 +490,17 @@ function M.create_file(picker)
         end
       end
 
-      -- Create the file
-      local file = io.open(target_path, "w")
-      if file then
-        file:close()
+      -- Create the file; "wx" fails if it exists instead of truncating it
+      local fd, err = uv.fs_open(target_path, "wx", 438) -- 438 = 0666, before umask
+      if fd then
+        uv.fs_close(fd)
         success = true
         table.insert(created_items, "file: " .. target_path)
+      elseif util.path_exists(target_path) then
+        notify.error("File already exists: " .. target_path)
+        return
       else
-        notify.error("Failed to create file: " .. target_path)
+        notify.error("Failed to create file: " .. (err or target_path))
         return
       end
     end
@@ -519,6 +522,33 @@ function M.create_file(picker)
   end)
 end
 
+---Resolve a user-typed destination exactly as Snacks.rename will, so the
+---existence check and the rename agree on the path (e.g. for "~/file")
+---@param path string
+---@return string
+local function resolve_destination(path)
+  return vim.fs.normalize(vim.fn.fnamemodify(path, ":p"))
+end
+
+---Whether moving `from` to `to` would overwrite something. vim.fn.rename()
+---replaces existing files without warning, so callers must check first.
+---@param from string
+---@param to string
+---@return boolean
+local function would_overwrite(from, to)
+  if not util.path_exists(to) then
+    return false
+  end
+  -- On case-insensitive filesystems a case-only rename finds the source itself
+  if from ~= to and from:lower() == to:lower() then
+    local from_stat, to_stat = uv.fs_lstat(from), uv.fs_lstat(to)
+    if from_stat and to_stat and from_stat.dev == to_stat.dev and from_stat.ino == to_stat.ino then
+      return false
+    end
+  end
+  return true
+end
+
 ---Action: Rename selected file (using Snacks' LSP-aware rename)
 ---@param picker any
 ---@param item? FileBrowserItem
@@ -526,23 +556,53 @@ function M.rename(picker, item)
   if not item then
     return
   end
+  if util.is_parent_entry(item) then
+    notify.warn "Cannot rename the parent directory entry"
+    return
+  end
 
-  Snacks.rename.rename_file {
-    from = item.file,
-    on_rename = function(new_path, old_path, ok)
-      if ok then
-        -- Emit file renamed event
-        events.emit(events.events.FILE_RENAMED, {
-          old_path = old_path,
-          new_path = new_path,
-          item = item,
-        })
+  -- Prompt here rather than in Snacks.rename, which overwrites existing files.
+  -- Like Snacks, names are relative to the cwd when the file is inside it.
+  local from = resolve_destination(item.file)
+  local root = vim.fs.normalize(vim.fn.getcwd(0))
+  if not vim.startswith(from, root .. "/") then
+    root = vim.fs.dirname(from)
+  end
+  local current_name = from:sub(#root + (root == "/" and 1 or 2))
 
-        -- Refresh picker after successful rename
-        picker:find { refresh = true }
-      end
-    end,
-  }
+  vim.ui.input({
+    prompt = "New File Name: ",
+    default = current_name,
+    completion = "file",
+  }, function(value)
+    if not value or value == "" or value == current_name then
+      return
+    end
+
+    local to = resolve_destination(root .. "/" .. value)
+    if would_overwrite(from, to) then
+      notify.error("Destination already exists: " .. to)
+      return
+    end
+
+    Snacks.rename.rename_file {
+      from = from,
+      to = to,
+      on_rename = function(new_path, old_path, ok)
+        if ok then
+          -- Emit file renamed event
+          events.emit(events.events.FILE_RENAMED, {
+            old_path = old_path,
+            new_path = new_path,
+            item = item,
+          })
+
+          -- Refresh picker after successful rename
+          picker:find { refresh = true }
+        end
+      end,
+    }
+  end)
 end
 
 ---Action: Move selected file(s) - supports multi-file selection
@@ -554,6 +614,9 @@ function M.move(picker, item)
   if #selected_items == 0 and item then
     selected_items = { item }
   end
+  selected_items = vim.tbl_filter(function(itm)
+    return not util.is_parent_entry(itm)
+  end, selected_items)
 
   if #selected_items == 0 then
     notify.no_selection "move"
@@ -584,7 +647,7 @@ function M.move(picker, item)
         local to = target_dir .. "/" .. name
 
         -- Check if destination already exists
-        if vim.fn.filereadable(to) == 1 or vim.fn.isdirectory(to) == 1 then
+        if would_overwrite(from, to) then
           table.insert(errors, "Destination exists: " .. name)
         else
           -- Use Snacks rename if available, fallback to libuv
@@ -627,7 +690,8 @@ function M.move(picker, item)
       end
 
       -- Check if destination already exists
-      if vim.fn.filereadable(dest_path) == 1 or vim.fn.isdirectory(dest_path) == 1 then
+      dest_path = resolve_destination(dest_path)
+      if would_overwrite(single_item.file, dest_path) then
         notify.error("Destination already exists: " .. dest_path)
         return
       end
@@ -716,6 +780,15 @@ function M.paste(picker)
   end
 
   local target_dir = picker:cwd()
+
+  -- Copying a directory into itself would recurse until the path is too long
+  for _, file in ipairs(files) do
+    if util.is_directory(file) and util.is_within(target_dir, file) then
+      notify.error("Cannot paste a directory into itself: " .. file)
+      return
+    end
+  end
+
   local what = #files == 1 and vim.fn.fnamemodify(files[1], ":t") or #files .. " files"
   local target_display = vim.fn.fnamemodify(target_dir, ":~:.")
 

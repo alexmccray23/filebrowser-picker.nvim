@@ -990,6 +990,269 @@ if vim.fn.executable "git" == 1 then
 end
 
 -- ============================================================================
+-- Data-loss regression tests
+-- ============================================================================
+
+local delete = require "filebrowser-picker.delete"
+
+---Run fn with UI prompts answered and notifications captured. The Snacks stub
+---overwrites existing files just like the real Snacks.rename, so a missing
+---check in the plugin shows up as lost content.
+---@param answers { input?: string, select?: number }
+---@param fn fun(messages: string[])
+local function with_file_ops(answers, fn)
+  local messages = {}
+  local snacks = {
+    rename = {
+      rename_file = function(opts)
+        -- Snacks prompts for the name itself when no destination is given
+        local to = opts.to or (vim.fs.dirname(opts.from) .. "/" .. answers.input)
+        local success = vim.fn.rename(opts.from, vim.fn.fnamemodify(to, ":p")) == 0
+        if opts.on_rename then
+          opts.on_rename(to, opts.from, success)
+        end
+      end,
+    },
+  }
+  with_overrides({
+    { _G, "Snacks", snacks },
+    { package.loaded, "snacks", snacks },
+    {
+      vim,
+      "notify",
+      function(msg)
+        table.insert(messages, msg)
+      end,
+    },
+    {
+      vim.ui,
+      "input",
+      function(_, cb)
+        cb(answers.input)
+      end,
+    },
+    {
+      vim.ui,
+      "select",
+      function(choices, _, cb)
+        cb(answers.select and choices[answers.select], answers.select)
+      end,
+    },
+  }, function()
+    fn(messages)
+  end)
+end
+
+local function write_file(path, content)
+  vim.fn.mkdir(vim.fs.dirname(path), "p")
+  vim.fn.writefile({ content }, path)
+end
+
+local function file_content(path)
+  return vim.fn.filereadable(path) == 1 and vim.fn.readfile(path)[1] or nil
+end
+
+local function stub_picker(cwd, selected)
+  return {
+    cwd = function()
+      return cwd
+    end,
+    selected = function()
+      return selected or {}
+    end,
+    find = function() end,
+    list = { set_selected = function() end },
+  }
+end
+
+local function has_message(messages, text)
+  for _, msg in ipairs(messages) do
+    if msg:find(text, 1, true) then
+      return true
+    end
+  end
+  return false
+end
+
+add("create_file refuses to truncate an existing file", function()
+  with_tmpdir(function(dir)
+    write_file(dir .. "/keep.txt", "precious")
+    with_file_ops({ input = "keep.txt" }, function(messages)
+      actions.create_file(stub_picker(dir))
+      eq(file_content(dir .. "/keep.txt"), "precious")
+      ok(has_message(messages, "already exists"), "no error shown")
+    end)
+    with_file_ops({ input = "sub/new.txt" }, function()
+      actions.create_file(stub_picker(dir))
+      eq(vim.fn.filereadable(dir .. "/sub/new.txt"), 1, "new nested file not created")
+    end)
+  end)
+end)
+
+add("permanent delete removes a directory symlink, not its target", function()
+  with_tmpdir(function(dir)
+    for _, confirm_rm in ipairs { "never", "always" } do
+      write_file(dir .. "/target/file", "precious")
+      local link = dir .. "/link"
+      assert(uv.fs_symlink(dir .. "/target", link, { dir = true }))
+      with_file_ops({ select = 2 }, function()
+        delete.delete_items({ { file = link, text = "link", dir = true } }, { use_trash = false, confirm_rm = confirm_rm })
+      end)
+      eq(file_content(dir .. "/target/file"), "precious", "target emptied with confirm_rm=" .. confirm_rm)
+      eq(uv.fs_lstat(link), nil, "link not removed with confirm_rm=" .. confirm_rm)
+    end
+  end)
+end)
+
+add("permanent delete still removes real directories recursively", function()
+  with_tmpdir(function(dir)
+    write_file(dir .. "/outside/file", "precious")
+    write_file(dir .. "/real/nested/file", "x")
+    assert(uv.fs_symlink(dir .. "/outside", dir .. "/real/link", { dir = true }))
+    with_file_ops({}, function()
+      delete.delete_items({ { file = dir .. "/real", text = "real", dir = true } }, { use_trash = false, confirm_rm = "never" })
+    end)
+    eq(uv.fs_lstat(dir .. "/real"), nil, "directory not removed")
+    eq(file_content(dir .. "/outside/file"), "precious", "nested symlink followed")
+  end)
+end)
+
+add("file operations ignore the ../ row", function()
+  with_tmpdir(function(dir)
+    write_file(dir .. "/sub/file", "x")
+    write_file(dir .. "/sibling", "precious")
+    local sub = dir .. "/sub"
+    local parent = { file = dir, text = "../", dir = true }
+    local picker = stub_picker(sub)
+    picker.opts = { opts = { use_trash = false, confirm_rm = "never" } }
+
+    with_file_ops({ input = dir .. "-moved", select = 2 }, function()
+      actions.delete(picker, parent)
+      eq(file_content(dir .. "/sibling"), "precious", "parent directory deleted")
+      actions.move(picker, parent)
+      eq(vim.fn.isdirectory(dir), 1, "parent directory moved")
+    end)
+    with_file_ops({ input = "renamed" }, function(messages)
+      actions.rename(picker, parent)
+      eq(vim.fn.isdirectory(dir), 1, "parent directory renamed")
+      ok(has_message(messages, "parent directory"), "no warning shown")
+    end)
+
+    -- A mixed selection drops only the ../ row
+    picker.selected = function()
+      return { parent, { file = sub .. "/file", text = "file", dir = false } }
+    end
+    with_file_ops({}, function()
+      actions.delete(picker)
+    end)
+    eq(file_content(dir .. "/sibling"), "precious", "parent deleted via multi-selection")
+    eq(uv.fs_lstat(sub .. "/file"), nil, "selected file not deleted")
+  end)
+end)
+
+add("rename refuses to overwrite an existing file", function()
+  with_tmpdir(function(dir)
+    write_file(dir .. "/a", "A")
+    write_file(dir .. "/b", "B")
+    local item = { file = dir .. "/a", text = "a", dir = false }
+    with_file_ops({ input = "b" }, function(messages)
+      actions.rename(stub_picker(dir), item)
+      eq(file_content(dir .. "/a"), "A")
+      eq(file_content(dir .. "/b"), "B")
+      ok(has_message(messages, "already exists"), "no error shown")
+    end)
+    with_file_ops({ input = "c" }, function()
+      actions.rename(stub_picker(dir), item)
+      eq(file_content(dir .. "/c"), "A", "rename to a free name failed")
+    end)
+  end)
+end)
+
+add("move refuses to overwrite, including ~ paths and broken symlinks", function()
+  with_tmpdir(function(dir)
+    write_file(dir .. "/a", "A")
+    write_file(dir .. "/home/b", "B")
+    assert(uv.fs_symlink(dir .. "/missing", dir .. "/home/broken"))
+    local item = { file = dir .. "/a", text = "a", dir = false }
+
+    local home = vim.env.HOME
+    vim.env.HOME = dir .. "/home"
+    local ok_call, err = pcall(function()
+      for _, dest in ipairs { "~/b", "~/broken", dir .. "/home/b" } do
+        with_file_ops({ input = dest }, function(messages)
+          actions.move(stub_picker(dir), item)
+          eq(file_content(dir .. "/a"), "A", "source moved onto " .. dest)
+          ok(has_message(messages, "already exists"), "no error shown for " .. dest)
+        end)
+      end
+      eq(file_content(dir .. "/home/b"), "B")
+      ok(uv.fs_lstat(dir .. "/home/broken"), "broken symlink replaced")
+
+      with_file_ops({ input = "~/free" }, function()
+        actions.move(stub_picker(dir), item)
+        eq(file_content(dir .. "/home/free"), "A", "move to a free name failed")
+      end)
+    end)
+    vim.env.HOME = home
+    if not ok_call then
+      error(err)
+    end
+  end)
+end)
+
+add("multi-file move skips broken symlinks at the destination", function()
+  with_tmpdir(function(dir)
+    write_file(dir .. "/src/a", "A")
+    write_file(dir .. "/src/b", "B")
+    vim.fn.mkdir(dir .. "/dst")
+    assert(uv.fs_symlink(dir .. "/missing", dir .. "/dst/a"))
+    local items = {
+      { file = dir .. "/src/a", text = "a", dir = false },
+      { file = dir .. "/src/b", text = "b", dir = false },
+    }
+    with_file_ops({ select = 2 }, function()
+      actions.move(stub_picker(dir .. "/dst", items))
+    end)
+    eq(file_content(dir .. "/src/a"), "A", "source moved over a broken symlink")
+    eq(file_content(dir .. "/dst/b"), "B", "free destination not moved")
+  end)
+end)
+
+add("paste refuses to copy a directory into itself", function()
+  with_tmpdir(function(dir)
+    write_file(dir .. "/a/sub/file", "x")
+    write_file(dir .. "/ab/file", "x")
+    assert(uv.fs_symlink(dir .. "/a", dir .. "/link", { dir = true }))
+    local saved = vim.fn.getreg '"'
+    local copies = {}
+    local ok_call, err = pcall(with_file_ops, { select = 2 }, function(messages)
+      -- Record instead of copying: the unguarded copy recurses ~2000 levels deep
+      package.loaded["snacks"].picker = {
+        util = {
+          copy = function(files, target)
+            table.insert(copies, { files = files, target = target })
+          end,
+        },
+      }
+      vim.fn.setreg('"', dir .. "/a", "l")
+      for _, target in ipairs { "/a", "/a/sub", "/link" } do
+        actions.paste(stub_picker(dir .. target))
+        eq(#copies, 0, "pasted into itself via " .. target)
+      end
+      ok(has_message(messages, "into itself"), "no error shown")
+
+      -- A sibling sharing the name prefix is not inside the source
+      actions.paste(stub_picker(dir .. "/ab"))
+      eq(#copies, 1, "valid paste refused")
+    end)
+    vim.fn.setreg('"', saved)
+    if not ok_call then
+      error(err)
+    end
+  end)
+end)
+
+-- ============================================================================
 -- Runner
 -- ============================================================================
 

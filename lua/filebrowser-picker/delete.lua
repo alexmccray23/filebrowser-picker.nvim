@@ -3,7 +3,8 @@ local M = {}
 
 local uv = vim.uv or vim.loop
 local notify = require "filebrowser-picker.notify"
-local has_executable = require("filebrowser-picker.util").has_executable
+local util = require "filebrowser-picker.util"
+local has_executable = util.has_executable
 
 ---Find available trash command (also used by health.lua so the health
 ---check reflects exactly what deletion will do)
@@ -38,6 +39,14 @@ local function is_directory_empty(path)
 
   local name = uv.fs_scandir_next(handle)
   return name == nil
+end
+
+---Whether an item is a non-empty directory. Symlinks never count, even when
+---they point at one: deleting a link must not touch its target.
+---@param item table FileBrowserItem
+---@return boolean
+local function is_non_empty_directory(item)
+  return item.dir and util.is_real_directory(item.file) and not is_directory_empty(item.file)
 end
 
 ---Recursively delete directory using vim.uv
@@ -100,7 +109,8 @@ end
 ---@return boolean success
 ---@return string? error
 local function delete_single_item_fs(item, force_recursive)
-  if item.dir then
+  -- item.dir is also true for symlinks to directories; those are unlinked below
+  if item.dir and util.is_real_directory(item.file) then
     -- Handle directory deletion
     if is_directory_empty(item.file) then
       -- Empty directory - use fs_rmdir
@@ -119,7 +129,7 @@ local function delete_single_item_fs(item, force_recursive)
       end
     end
   else
-    -- Handle file deletion
+    -- Handle file and symlink deletion
     local success, err = uv.fs_unlink(item.file)
     if success then
       return true
@@ -179,7 +189,7 @@ local function get_confirmation_message(selected_items, opts)
   -- Check for non-empty directories that need recursive deletion
   local non_empty_dirs = {}
   for _, item in ipairs(selected_items) do
-    if item.dir and not is_directory_empty(item.file) then
+    if is_non_empty_directory(item) then
       table.insert(non_empty_dirs, item.text)
     end
   end
@@ -207,6 +217,10 @@ end
 ---@param opts table Options including use_trash, confirm_rm
 ---@param on_complete function Callback when deletion is complete
 function M.delete_items(selected_items, opts, on_complete)
+  selected_items = vim.tbl_filter(function(item)
+    return not util.is_parent_entry(item)
+  end, selected_items)
+
   if #selected_items == 0 then
     notify.no_selection "delete"
     return
@@ -230,7 +244,7 @@ function M.delete_items(selected_items, opts, on_complete)
       })
 
       -- Skip non-empty directories if not in recursive mode
-      if recursive_mode == "files_only" and item.dir and not is_directory_empty(item.file) then
+      if recursive_mode == "files_only" and is_non_empty_directory(item) then
         goto continue
       end
 

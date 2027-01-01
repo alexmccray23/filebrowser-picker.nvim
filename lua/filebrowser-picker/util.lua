@@ -108,6 +108,43 @@ function M.is_directory(path)
   return stat and stat.type == "directory" or false
 end
 
+---Check if anything exists at a path, including unreadable files and broken
+---symlinks (which fs_stat and filereadable() both report as missing)
+---@param path string
+---@return boolean
+function M.path_exists(path)
+  return uv.fs_lstat(path) ~= nil
+end
+
+---Check if a path is itself a directory, not a symlink pointing at one
+---@param path string
+---@return boolean
+function M.is_real_directory(path)
+  local stat = uv.fs_lstat(path)
+  return stat ~= nil and stat.type == "directory"
+end
+
+---Check if a path is the given directory or lies inside it, resolving symlinks
+---@param path string
+---@param dir string
+---@return boolean
+function M.is_within(path, dir)
+  local real_path, real_dir = uv.fs_realpath(path), uv.fs_realpath(dir)
+  if not real_path or not real_dir then
+    return false
+  end
+  return real_path == real_dir or vim.startswith(real_path, (real_dir:gsub("/$", "")) .. "/")
+end
+
+---Check if an item is the "../" navigation row. File names cannot contain a
+---slash, so the text is unambiguous. File operations must skip this row: it
+---points at the parent of the directory being browsed.
+---@param item FileBrowserItem
+---@return boolean
+function M.is_parent_entry(item)
+  return item.text == "../"
+end
+
 ---Check if a file is hidden (starts with .)
 ---@param name string
 ---@return boolean
